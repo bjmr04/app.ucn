@@ -45,7 +45,7 @@ def _tabla_agrupada(
 ) -> str:
     cuerpo = []
     for fila in filas:
-        nombre = str(fila.get(etiqueta) or "—")
+        nombre = str(fila.get(etiqueta.lower()) or "—")
         cuerpo.append(
             "<tr>"
             f'<td><span class="ink-product-name">{escape(nombre)}</span>'
@@ -426,6 +426,30 @@ def _seccion_artistas(datos: Optional[Dict[str, Any]], filtro_evento: bool) -> N
         st.markdown(_tabla_visitas(visitas), unsafe_allow_html=True)
 
 
+def _ventas_horarias(desde, hasta):
+    """Lee ingresos horarios sin mezclarlos con ventas por producto."""
+    from repositories.ventas import VentasFudoRepository
+
+    client = VentasFudoRepository().client
+    filas = []
+    inicio = 0
+    while True:
+        consulta = client.table("hecho_venta_resumen_fudo").select(
+            "fecha_venta,hora,total_venta,cantidad_operaciones"
+        )
+        if desde is not None:
+            consulta = consulta.gte("fecha_venta", desde.isoformat())
+        if hasta is not None:
+            consulta = consulta.lte("fecha_venta", hasta.isoformat())
+        lote = (consulta.order("fecha_venta").order("hora")
+                .range(inicio, inicio + 499).execute().data or [])
+        filas.extend(lote)
+        if len(lote) < 500:
+            break
+        inicio += 500
+    return filas
+
+
 def render_rentabilidad() -> None:
     """Renderiza el resumen de rentabilidad estimada."""
     user = st.session_state.get("user") or {}
@@ -510,6 +534,39 @@ def render_rentabilidad() -> None:
         mostrar_error(exc, prefijo="No se pudo calcular la rentabilidad.")
         boton_reintentar("rentabilidad")
         return
+
+    # El reporte horario y el detalle pueden representar las mismas ventas.
+    # Se muestran por separado hasta contar con una conciliación verificable.
+    if evento_filtro is None:
+        try:
+            horarios = _ventas_horarias(None if todo else desde, None if todo else hasta)
+        except Exception:
+            st.error("No se pudo consultar el reporte horario de FUDO.")
+            horarios = []
+        if horarios:
+            from decimal import Decimal
+
+            ingresos = sum((Decimal(str(f["total_venta"])) for f in horarios), Decimal(0))
+            operaciones = sum(int(f["cantidad_operaciones"]) for f in horarios)
+            st.markdown("### Ingresos del reporte horario FUDO")
+            metric_grid([
+                {"label": "Ventas reales (reporte horario)", "value": _clp(ingresos),
+                 "hint": "Ingresos informados por FUDO.", "tone": "wine"},
+                {"label": "Operaciones de venta", "value": fmt_cantidad(operaciones),
+                 "hint": "No equivale a unidades de productos.", "tone": "default"},
+                {"label": "Registros horarios", "value": fmt_cantidad(len(horarios)),
+                 "hint": "Filas del reporte resumido.", "tone": "green"},
+            ])
+            st.info("Estos ingresos no se suman al detalle por producto: pueden corresponder a las mismas ventas. El reporte horario no permite calcular costos ni utilidad por producto.")
+            diario = pd.DataFrame(horarios)
+            diario["total_venta"] = pd.to_numeric(diario["total_venta"])
+            st.bar_chart(diario.groupby("fecha_venta")["total_venta"].sum())
+            if not resumen.get("con_datos"):
+                st.caption("Sin ventas detalladas por producto. Costo, utilidad y margen no disponibles.")
+                return
+            st.markdown("### Rentabilidad del detalle por producto")
+    else:
+        st.caption("El reporte horario no se atribuye a eventos registrados.")
 
     registros_sin_total = int(resumen.get("registros_sin_total") or 0)
     registros_sin_cantidad = int(resumen.get("registros_sin_cantidad") or 0)
