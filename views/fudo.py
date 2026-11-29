@@ -304,6 +304,88 @@ def _mostrar_resultado() -> None:
         st.rerun()
 
 
+def _render_resumen_horario(contenido, nombre, user, firma):
+    from io import BytesIO
+    from decimal import Decimal
+    from data.permisos import exigir_admin
+    from data.cache import limpiar_cache
+    from repositories.ventas import VentasFudoRepository
+    from services.fudo_resumen import leer_reporte_resumido, resumir_reporte
+
+    exigir_admin(user)
+    st.markdown("### Reporte de ventas por hora detectado")
+    st.caption("Se utiliza únicamente la hoja Evolución de ventas. No se crean ventas por producto.")
+    try:
+        registros = leer_reporte_resumido(BytesIO(contenido))
+        if not registros:
+            st.warning("El reporte no contiene registros.")
+            return
+        resumen = resumir_reporte(registros)
+        client = VentasFudoRepository().client
+        existentes = {}
+        inicio = 0
+        while True:
+            lote = (client.table("hecho_venta_resumen_fudo")
+                    .select("fecha_venta,hora,total_venta,cantidad_operaciones")
+                    .gte("fecha_venta", min(r["fecha"] for r in registros))
+                    .lte("fecha_venta", max(r["fecha"] for r in registros))
+                    .order("fecha_venta").order("hora")
+                    .range(inicio, inicio + 499).execute().data or [])
+            for fila in lote:
+                existentes[(fila["fecha_venta"], fila["hora"])] = fila
+            if len(lote) < 500:
+                break
+            inicio += 500
+        nuevos, conflictos, duplicados = [], [], 0
+        for fila in registros:
+            anterior = existentes.get((fila["fecha"], fila["hora"]))
+            if anterior is None:
+                nuevos.append({
+                    "fecha_venta": fila["fecha"], "hora": fila["hora"],
+                    "total_venta": str(fila["ventas"]),
+                    "cantidad_operaciones": fila["cantidad_operaciones"],
+                    "origen_archivo": nombre,
+                    "datos_raw": {"Fecha": fila["fecha"], "Hora": fila["hora"],
+                                  "Ventas": str(fila["ventas"]),
+                                  "Cantidad de ventas": fila["cantidad_operaciones"]},
+                })
+            elif (Decimal(str(anterior["total_venta"])) == fila["ventas"]
+                  and anterior["cantidad_operaciones"] == fila["cantidad_operaciones"]):
+                duplicados += 1
+            else:
+                conflictos.append(fila)
+    except ValueError as exc:
+        st.error(str(exc))
+        return
+    except Exception:
+        st.error("No se pudo validar el reporte horario contra Supabase.")
+        return
+    metric_grid([
+        {"label": "Ventas del archivo", "value": fmt_clp(resumen["ventas_totales"]), "tone": "green"},
+        {"label": "Operaciones", "value": fmt_cantidad(resumen["cantidad_operaciones"]), "tone": "muted"},
+        {"label": "Nuevos", "value": fmt_cantidad(len(nuevos)), "tone": "green"},
+        {"label": "Duplicados", "value": fmt_cantidad(duplicados), "tone": "amber"},
+    ])
+    st.dataframe(pd.DataFrame(registros), hide_index=True)
+    if conflictos:
+        st.error("Existen fechas y horas con montos o cantidades diferentes. No se importará el archivo hasta revisar las diferencias.")
+        st.dataframe(pd.DataFrame(conflictos), hide_index=True)
+        return
+    if not nuevos:
+        st.info("Todos los registros ya existen. No se agregaron ventas.")
+        return
+    confirmado = st.checkbox("Confirmo la importación de los registros nuevos", key="horario_confirmar_" + firma)
+    if st.button("Importar reporte horario", disabled=not confirmado, key="horario_importar_" + firma):
+        try:
+            exigir_admin(user)
+            client.table("hecho_venta_resumen_fudo").insert(nuevos).execute()
+        except Exception:
+            st.error("No se pudo confirmar la importación. Revisa nuevamente el archivo; no se sobrescriben registros existentes.")
+            return
+        limpiar_cache()
+        st.success(f"Importación completada: {len(nuevos)} registros nuevos.")
+
+
 def _render_importar(user: Dict[str, Any]) -> None:
     _mostrar_resultado()
     if st.session_state.get("fudo_resultado"):
@@ -395,12 +477,22 @@ def _render_importar(user: Dict[str, Any]) -> None:
             key=f"fudo_hoja_{firma_corta}",
         )
 
+    # Un libro horario nunca debe pasar por el mapeo de productos.
+    if "Evolución de ventas" in hojas:
+        _render_resumen_horario(contenido, nombre_archivo, user, firma_corta)
+        return
+
     columnas = list(
         (inspeccion.get("columnas_por_hoja") or {}).get(hoja) or []
     )
     columnas = [str(columna) for columna in columnas]
     if not columnas:
         st.error("La hoja seleccionada no tiene columnas para revisar.")
+        return
+
+    normalizadas = {_normalizar(c) for c in columnas}
+    if {"fecha", "hora", "ventas", "cantidad de ventas"}.issubset(normalizadas):
+        st.error("Este es un reporte horario. Utiliza el Excel original con la hoja Evolución de ventas.")
         return
 
     with st.expander("Vista previa del archivo original", expanded=False):
