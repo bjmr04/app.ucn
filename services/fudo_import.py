@@ -5,9 +5,7 @@ Excel/CSV, configurable column mapping, preview, per-row validation and
 duplicate detection. Saves to hecho_venta_fudo (independent from
 hecho_inventario).
 
-La importación NO vincula productos automáticamente: la relación con
-`dim_producto` se realiza después, de forma manual y explícita desde la
-pantalla de FUDO.
+La importación vincula productos activos por nombre normalizado único.
 """
 from __future__ import annotations
 
@@ -16,6 +14,7 @@ import json
 import logging
 import math
 import re
+import unicodedata
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -748,7 +747,7 @@ class FudoImportService:
     ) -> Dict[str, Any]:
         """Importa únicamente registros válidos y no duplicados.
 
-        No vincula productos ni eventos automáticamente. Los registros
+        Vincula productos activos por coincidencia única, no eventos. Los registros
         duplicados se informan por separado y no se escriben.
         """
         try:
@@ -781,8 +780,22 @@ class FudoImportService:
         origen = origen_archivo or "archivo FUDO"
         ahora = marca_tiempo()
 
+        def clave(nombre):
+            return " ".join("".join(c for c in unicodedata.normalize("NFKD", str(nombre or "")) if not unicodedata.combining(c)).casefold().split())
+
+        catalogo = {}
+        inicio = 0
+        while analisis.get("registros_validos"):
+            lote = self.client.table("dim_producto").select("id_producto,nombre_producto").eq("activo", True).order("id_producto").range(inicio, inicio + 499).execute().data or []
+            for producto in lote:
+                catalogo.setdefault(clave(producto["nombre_producto"]), []).append(producto["id_producto"])
+            if len(lote) < 500:
+                break
+            inicio += len(lote)
+
         for registro in analisis.get("registros_validos", []):
             datos = registro["datos"]
+            candidatos = catalogo.get(clave(datos.get("producto_identificado")), [])
             fila = {
                 "fecha_venta": datos.get("fecha_venta"),
                 "id_evento": None,
@@ -791,8 +804,7 @@ class FudoImportService:
                 "total_venta": datos.get("total_venta"),
                 "cantidad_total": datos.get("cantidad_total"),
                 "producto_identificado": datos.get("producto_identificado"),
-                # La vinculación se hace después, siempre manual.
-                "id_producto_relacionado": None,
+                "id_producto_relacionado": candidatos[0] if len(candidatos) == 1 else None,
                 "hash_registro": registro.get("hash_registro"),
             }
             if importado_por:
