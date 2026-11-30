@@ -1049,9 +1049,9 @@ def _render_conciliacion() -> None:
     st.subheader("Conciliación de reportes")
     st.caption("Comparación por fecha calendario original. El detalle no contiene hora de venta.")
     c1, c2, c3 = st.columns(3)
-    desde = c1.date_input("Desde", hoy_chile() - timedelta(days=30), format="DD/MM/YYYY", key="conc_desde")
-    hasta = c2.date_input("Hasta", hoy_chile(), format="DD/MM/YYYY", key="conc_hasta")
     todo = c3.checkbox("Todo el período", value=True, key="conc_todo")
+    desde = c1.date_input("Desde", hoy_chile() - timedelta(days=30), format="DD/MM/YYYY", key="conc_desde", disabled=todo)
+    hasta = c2.date_input("Hasta", hoy_chile(), format="DD/MM/YYYY", key="conc_hasta", disabled=todo)
     if not todo and desde > hasta:
         st.warning("El rango de fechas no es válido.")
         return
@@ -1111,9 +1111,34 @@ def _render_conciliacion() -> None:
     df = pd.DataFrame(datos)
     for campo in ("Ingresos FUDO", "Ventas por producto", "Diferencia FUDO - detalle", "Proporción detalle (%)"):
         df[campo] = pd.to_numeric(df[campo], errors="coerce")
-    estados = st.multiselect("Filtrar estado", sorted(df["Estado"].unique()), key="conc_estados")
+    estados = st.multiselect(
+        "Filtrar estado",
+        ["Diferencia de montos", "Montos coincidentes", "Sin detalle", "Sin reporte FUDO"],
+        key="conc_estados", placeholder="Seleccionar estados",
+    )
     visible = df[df["Estado"].isin(estados)] if estados else df
-    st.dataframe(visible.assign(Fecha=pd.to_datetime(visible["Fecha"]).dt.date), hide_index=True, width="stretch", column_config={"Fecha": st.column_config.DateColumn("Fecha", format="DD/MM/YYYY")})
+    if visible.empty:
+        st.info("No hay fechas para los estados seleccionados.")
+    else:
+        cuerpo = []
+        for fila in visible.to_dict("records"):
+            valores = [fmt_fecha(fila["Fecha"])]
+            for campo in ("Ingresos FUDO", "Ventas por producto", "Diferencia FUDO - detalle"):
+                valores.append("—" if pd.isna(fila[campo]) else fmt_clp(fila[campo]))
+            proporcion = fila["Proporción detalle (%)"]
+            valores.append("—" if pd.isna(proporcion) else f"{proporcion:.2f}".replace(".", ",") + "%")
+            valores.extend(fmt_cantidad(fila[campo]) for campo in ("Pendientes de vincular", "Sin costo estimable"))
+            valores.append(fila["Estado"])
+            cuerpo.append("<tr>" + "".join(
+                f'<td class="{"is-num" if 1 <= i <= 6 else ""}">{escape(str(valor))}</td>'
+                for i, valor in enumerate(valores)
+            ) + "</tr>")
+        cabecera = "".join(f"<th>{escape(str(campo))}</th>" for campo in visible.columns)
+        st.markdown(
+            '<div class="ink-table-wrap"><table class="ink-table">'
+            f'<thead><tr>{cabecera}</tr></thead><tbody>{"".join(cuerpo)}</tbody></table></div>',
+            unsafe_allow_html=True,
+        )
     salida = BytesIO()
     visible.to_excel(salida, index=False, sheet_name="Conciliacion", engine="openpyxl")
     st.download_button("Descargar conciliación Excel", salida.getvalue(), "Conciliacion_INKubiertos.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="conc_excel")
