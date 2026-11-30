@@ -35,11 +35,12 @@ EXTENSIONES_PERMITIDAS = (".csv", ".xlsx", ".xls")
 # porque el archivo de FUDO no contiene un id_evento confiable.
 CAMPOS_DESTINO = {
     "fecha_venta": "Fecha de venta",
+    "referencia_venta": "ID de venta",
     "total_venta": "Total de venta",
     "cantidad_total": "Cantidad vendida",
     "producto_identificado": "Producto",
 }
-CAMPOS_REQUERIDOS = ("fecha_venta", "total_venta", "producto_identificado", "cantidad_total")
+CAMPOS_REQUERIDOS = ("fecha_venta", "total_venta", "producto_identificado", "cantidad_total", "referencia_venta")
 
 _CAMPOS_FECHA = ("fecha_venta", "fecha", "Fecha", "fecha de venta", "Fecha Venta")
 _CAMPOS_TOTAL = ("total_venta", "total", "monto", "Total", "Monto", "Total Venta")
@@ -56,6 +57,7 @@ _CAMPOS_PRODUCTO = (
 # (número de venta, ticket, comanda u hora). Si el archivo no las trae, la
 # detección de duplicados usa solo fecha, total, cantidad y producto.
 _CAMPOS_REFERENCIA = (
+    "referencia_venta",
     "id_venta",
     "Id Venta",
     "ID Venta",
@@ -503,6 +505,10 @@ class FudoImportService:
             elif cantidad is None or round(cantidad, 4) <= 0:
                 errores_fila.append("La cantidad vendida debe ser mayor que cero.")
 
+            id_venta = _texto(fila.get("referencia_venta"))
+            if not id_venta:
+                errores_fila.append("Falta el ID de venta obligatorio.")
+
             producto = _texto(fila.get("producto_identificado"))
             if not producto:
                 errores_fila.append("Falta el nombre del producto.")
@@ -542,7 +548,8 @@ class FudoImportService:
                 )
                 continue
 
-            referencia = _referencia_venta(fila_original)
+            referencia = _referencia_venta(fila)
+            datos_raw["referencia_venta"] = id_venta
             hash_registro = _hash_canonico(
                 fecha_iso, total, cantidad, producto, referencia
             )
@@ -885,6 +892,8 @@ class FudoImportService:
             if producto:
                 registro["producto_identificado"] = producto
 
+            if not _texto(_primer_valor(row, _CAMPOS_REFERENCIA)):
+                return None
             registro["hash_registro"] = self._crear_hash_registro(row)
 
             if not registro.get("fecha_venta") and not registro.get("total_venta"):
