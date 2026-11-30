@@ -477,10 +477,11 @@ def _jornadas_horarias(filas, desde=None, hasta=None):
     return jornadas
 
 
-def _artistas_por_jornada(eventos, jornadas, desde=None, hasta=None):
+def _artistas_por_jornada(eventos, jornadas, desde=None, hasta=None, conciliadas=None):
     """Compara ingresos observados; no atribuye utilidad sin detalle conciliado."""
     from datetime import date
 
+    conciliadas = conciliadas or {}
     fechas_evento = set()
     visitas = {}
     sin_fecha = 0
@@ -511,19 +512,23 @@ def _artistas_por_jornada(eventos, jornadas, desde=None, hasta=None):
         pagos = [e.get("costo_artista") for e in grupo]
         from decimal import Decimal
         pago = sum(Decimal(str(p)) for p in pagos) if all(p is not None for p in pagos) else None
+        utilidad = conciliadas.get(fecha.isoformat())
+        ganancia = utilidad - pago if utilidad is not None and pago is not None else None
         filas.append({
             "Jornada": fecha.isoformat(),
             "Artistas": " / ".join(str(e.get("nombre_artista") or "Sin artista") for e in grupo),
             "Ventas jornada": _clp(monto),
             "Ventas vs. normal": _clp(monto - promedio) if monto is not None and promedio is not None else "—",
             "Pago artistas": _clp(pago),
-            "Ganancia estimada": "No disponible",
+            "Utilidad bruta conciliada": _clp(utilidad),
+            "Resultado tras pago artistas": _clp(ganancia),
+            "Estado": "Calculado" if ganancia is not None else "Sin conciliación vigente" if utilidad is None else "Pago incompleto",
         })
     if filas:
         st.dataframe(pd.DataFrame(filas), hide_index=True, width="stretch")
     else:
         st.info("No hay eventos con fecha en el período.")
-    st.info("Las ventas corresponden a la jornada completa, no a cada artista. No se reparten entre artistas ni se calcula ganancia hasta conciliar el detalle de productos y costos con la jornada. Los días sin registros no se consideran ventas cero; una jornada importada puede estar incompleta.")
+    st.info("Las ventas corresponden a la jornada completa, no a cada artista. No se reparten entre artistas. El resultado tras pago de artistas solo se calcula con conciliación vigente y pagos informados; no incluye otros gastos ni mide el efecto causal del artista. Los días sin registros no se consideran ventas cero; una jornada importada puede estar incompleta.")
 
 
 def render_rentabilidad() -> None:
@@ -615,6 +620,7 @@ def render_rentabilidad() -> None:
     # El reporte horario y el detalle pueden representar las mismas ventas.
     # Se muestran por separado hasta contar con una conciliación verificable.
     jornadas = {}
+    conciliadas = {}
     consulta_horaria_ok = False
     if evento_filtro is None:
         try:
@@ -677,6 +683,7 @@ def render_rentabilidad() -> None:
                 from services.conciliacion import consultar_conciliacion
                 _, h, d, pendientes_c, sin_costo_c, costos, firmas, confirmaciones = consultar_conciliacion(None if todo else desde, None if todo else hasta)
                 vigentes = [k for k in sorted(h.keys() & d.keys()) if h[k] == d[k] and not pendientes_c[k] and not sin_costo_c[k] and confirmaciones.get(k) == firmas[k]]
+                conciliadas = {k: h[k] - costos[k] for k in vigentes}
                 ventas_c = sum(h[k] for k in vigentes)
                 costo_c = sum(costos[k] for k in vigentes)
                 utilidad_c = ventas_c - costo_c
@@ -699,7 +706,7 @@ def render_rentabilidad() -> None:
             if not resumen.get("con_datos"):
                 st.caption("Sin ventas detalladas por producto. Costo, utilidad y margen no disponibles.")
                 if consulta_horaria_ok:
-                    _artistas_por_jornada(eventos, jornadas, None if todo else desde, None if todo else hasta)
+                    _artistas_por_jornada(eventos, jornadas, None if todo else desde, None if todo else hasta, conciliadas=conciliadas)
                 return
             st.markdown("### Rentabilidad del detalle por producto")
     else:
@@ -885,7 +892,7 @@ def render_rentabilidad() -> None:
     st.markdown("---")
     if evento_filtro is None:
         if consulta_horaria_ok:
-            _artistas_por_jornada(eventos, jornadas, None if todo else desde, None if todo else hasta)
+            _artistas_por_jornada(eventos, jornadas, None if todo else desde, None if todo else hasta, conciliadas=conciliadas)
         else:
             st.warning("Rentabilidad por artista no disponible: no se pudo consultar el reporte horario.")
     else:
