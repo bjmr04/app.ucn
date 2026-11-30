@@ -870,8 +870,8 @@ def _render_historial_horario() -> None:
 
     st.caption("Fechas originales de FUDO. La jornada comercial comienza a las 06:00.")
     c1, c2, c3 = st.columns(3)
-    desde = c1.date_input("Desde", hoy_chile() - timedelta(days=30), key="hist_hora_desde")
-    hasta = c2.date_input("Hasta", hoy_chile(), key="hist_hora_hasta")
+    desde = c1.date_input("Desde", hoy_chile() - timedelta(days=30), format="DD/MM/YYYY", key="hist_hora_desde")
+    hasta = c2.date_input("Hasta", hoy_chile(), format="DD/MM/YYYY", key="hist_hora_hasta")
     todo = c3.checkbox("Todas las fechas", key="hist_hora_todo")
     if not todo and desde > hasta:
         st.warning("El rango de fechas no es válido.")
@@ -922,10 +922,11 @@ def _render_ventas(user: Dict[str, Any]) -> None:
         desde = st.date_input(
             "Desde",
             value=hoy - timedelta(days=30),
+            format="DD/MM/YYYY",
             key="fudo_desde",
         )
     with col_hasta:
-        hasta = st.date_input("Hasta", value=hoy, key="fudo_hasta")
+        hasta = st.date_input("Hasta", value=hoy, format="DD/MM/YYYY", key="fudo_hasta")
     with col_todo:
         st.write("")
         todo = st.checkbox(
