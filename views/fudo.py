@@ -863,6 +863,58 @@ def _render_pendientes(user: Dict[str, Any]) -> None:
         )
 
 
+def _render_historial_horario() -> None:
+    from datetime import date
+    from decimal import Decimal
+    from repositories.ventas import VentasFudoRepository
+
+    st.caption("Fechas originales de FUDO. La jornada comercial comienza a las 06:00.")
+    c1, c2, c3 = st.columns(3)
+    desde = c1.date_input("Desde", hoy_chile() - timedelta(days=30), key="hist_hora_desde")
+    hasta = c2.date_input("Hasta", hoy_chile(), key="hist_hora_hasta")
+    todo = c3.checkbox("Todas las fechas", key="hist_hora_todo")
+    if not todo and desde > hasta:
+        st.warning("El rango de fechas no es válido.")
+        return
+    filas = []
+    try:
+        client = VentasFudoRepository().client
+        while True:
+            q = client.table("hecho_venta_resumen_fudo").select(
+                "fecha_venta,hora,total_venta,cantidad_operaciones"
+            )
+            if not todo:
+                q = q.gte("fecha_venta", desde.isoformat()).lte("fecha_venta", hasta.isoformat())
+            lote = q.order("fecha_venta").order("hora").range(len(filas), len(filas)+499).execute().data or []
+            filas.extend(lote)
+            if len(lote) < 500:
+                break
+        datos = []
+        for f in filas:
+            fecha = date.fromisoformat(str(f["fecha_venta"])[:10])
+            hora = int(f["hora"])
+            jornada = fecha - timedelta(days=1) if hora < 6 else fecha
+            datos.append({"Fecha FUDO": fecha.isoformat(), "Hora": f"{hora:02d}:00",
+                          "Jornada comercial": jornada.isoformat(),
+                          "Ingresos CLP": Decimal(str(f["total_venta"])),
+                          "Operaciones": int(f["cantidad_operaciones"]) if f["cantidad_operaciones"] is not None else None})
+    except Exception:
+        st.error("No se pudo consultar el historial horario. Intenta nuevamente.")
+        return
+    if not datos:
+        st.info("No hay registros horarios para las fechas seleccionadas.")
+        return
+    metric_grid([
+        {"label": "Ingresos", "value": fmt_clp(sum(d["Ingresos CLP"] for d in datos)), "tone": "wine"},
+        {"label": "Operaciones", "value": fmt_cantidad(sum(d["Operaciones"] for d in datos)) if all(d["Operaciones"] is not None for d in datos) else "—", "tone": "muted"},
+        {"label": "Registros horarios", "value": fmt_cantidad(len(datos)), "tone": "green"},
+    ])
+    df = pd.DataFrame(datos).sort_values(["Fecha FUDO", "Hora"], ascending=False)
+    st.dataframe(df, hide_index=True, width="stretch")
+    st.download_button("Descargar historial horario CSV", df.to_csv(index=False).encode("utf-8-sig"),
+                       "historial_fudo_horario.csv", "text/csv", key="hist_hora_csv")
+
+
 def _render_ventas(user: Dict[str, Any]) -> None:
     hoy = hoy_chile()
     col_desde, col_hasta, col_todo = st.columns([1, 1, 1])
@@ -934,6 +986,9 @@ def _render_ventas(user: Dict[str, Any]) -> None:
         _tabla_ventas(filas, productos, eventos),
         unsafe_allow_html=True,
     )
+    exportar = pd.DataFrame([{k: f.get(k) for k in ("fecha_venta", "producto_identificado", "cantidad_total", "total_venta", "id_producto_relacionado")} for f in filas])
+    st.download_button("Descargar detalle consultado CSV", exportar.to_csv(index=False).encode("utf-8-sig"),
+                       "historial_fudo_detalle.csv", "text/csv", key="hist_detalle_csv")
     if len(filas) >= 200:
         st.caption(
             "Se muestran las 200 ventas más recientes. Acota el rango de "
@@ -959,14 +1014,18 @@ def render_fudo() -> None:
     )
 
     tab_importar, tab_pendientes, tab_ventas = st.tabs(
-        ["Importar archivo", "Productos pendientes", "Ventas recientes"]
+        ["Importar archivo", "Productos pendientes", "Historial de ventas"]
     )
     with tab_importar:
         _render_importar(user)
     with tab_pendientes:
         _render_pendientes(user)
     with tab_ventas:
-        _render_ventas(user)
+        tipo = st.radio("Tipo de reporte", ["Reporte horario", "Detalle por producto"], horizontal=True, key="hist_tipo")
+        if tipo == "Reporte horario":
+            _render_historial_horario()
+        else:
+            _render_ventas(user)
 
     st.markdown("")
     if st.button("Ir a Rentabilidad", key="fudo_ir_rentabilidad"):
