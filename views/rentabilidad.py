@@ -613,6 +613,22 @@ def render_rentabilidad() -> None:
         except Exception:
             st.error("No se pudo consultar el reporte horario de FUDO.")
             horarios = []
+        if consulta_horaria_ok:
+            modo = st.radio("Agrupar ingresos por", ["Jornada comercial", "Fecha calendario"],
+                            horizontal=True, key="rentabilidad_modo_horario")
+            if modo == "Jornada comercial":
+                from datetime import date
+                horarios = []
+                for fila in filas_jornada:
+                    fecha = date.fromisoformat(str(fila["fecha_venta"])[:10])
+                    if int(fila["hora"]) < 6:
+                        fecha -= timedelta(days=1)
+                    if not todo and not (desde <= fecha <= hasta):
+                        continue
+                    horarios.append(dict(fila, fecha_venta=fecha.isoformat()))
+                st.caption("Filtro horario por jornada comercial: 06:00 a 05:59. El detalle por producto conserva su fecha original.")
+            else:
+                st.caption("Filtro horario por fecha calendario original de FUDO. El análisis por artista conserva la jornada comercial.")
         if horarios:
             from decimal import Decimal
 
@@ -632,7 +648,17 @@ def render_rentabilidad() -> None:
             st.info("Estos ingresos no se suman al detalle por producto: pueden corresponder a las mismas ventas. El reporte horario no permite calcular costos ni utilidad por producto.")
             diario = pd.DataFrame(horarios)
             diario["total_venta"] = pd.to_numeric(diario["total_venta"])
-            st.bar_chart(diario.groupby("fecha_venta")["total_venta"].sum())
+            serie = diario.groupby("fecha_venta")["total_venta"].sum()
+            metric_grid([
+                {"label": "Jornadas con datos" if modo == "Jornada comercial" else "Días con datos",
+                 "value": fmt_cantidad(len(serie)), "tone": "default"},
+                {"label": "Promedio de ingresos", "value": _clp(ingresos / len(serie)),
+                 "hint": "Solo fechas o jornadas con registros importados.", "tone": "muted"},
+            ])
+            st.bar_chart(serie)
+        elif consulta_horaria_ok:
+            st.info("No hay ingresos horarios para el rango y agrupación seleccionados.")
+        if consulta_horaria_ok and (horarios or jornadas):
             if not resumen.get("con_datos"):
                 st.caption("Sin ventas detalladas por producto. Costo, utilidad y margen no disponibles.")
                 if consulta_horaria_ok:
