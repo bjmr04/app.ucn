@@ -885,8 +885,7 @@ def _render_historial_horario() -> None:
                 "fecha_venta,hora,total_venta,cantidad_operaciones"
             )
             if not todo:
-                fin = hasta + timedelta(days=1) if tabla == "hecho_venta_resumen_fudo" else hasta
-                q = q.gte("fecha_venta", desde.isoformat()).lte("fecha_venta", fin.isoformat())
+                q = q.gte("fecha_venta", desde.isoformat()).lte("fecha_venta", hasta.isoformat())
             lote = q.order("fecha_venta").order("hora").range(len(filas), len(filas)+499).execute().data or []
             filas.extend(lote)
             if len(lote) < 500:
@@ -1061,7 +1060,8 @@ def _render_conciliacion() -> None:
         while True:
             q = client.table(tabla).select(campos)
             if not todo:
-                q = q.gte("fecha_venta", desde.isoformat()).lte("fecha_venta", hasta.isoformat())
+                fin = hasta + timedelta(days=1) if tabla == "hecho_venta_resumen_fudo" else hasta
+                q = q.gte("fecha_venta", desde.isoformat()).lte("fecha_venta", fin.isoformat())
             for campo in orden:
                 q = q.order(campo)
             lote = q.range(len(filas), len(filas)+499).execute().data or []
