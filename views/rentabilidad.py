@@ -45,7 +45,7 @@ def _tabla_agrupada(
 ) -> str:
     cuerpo = []
     for fila in filas:
-        nombre = str(fila.get(etiqueta.lower()) or "—")
+        nombre = str(fila.get("categoria" if etiqueta == "Categoría" else etiqueta.lower()) or "—")
         cuerpo.append(
             "<tr>"
             f'<td><span class="ink-product-name">{escape(nombre)}</span>'
@@ -554,6 +554,8 @@ def render_rentabilidad() -> None:
                  "hint": "Ingresos informados por FUDO.", "tone": "wine"},
                 {"label": "Operaciones de venta", "value": fmt_cantidad(operaciones),
                  "hint": "No equivale a unidades de productos.", "tone": "default"},
+                {"label": "Ticket promedio", "value": _clp(ingresos / operaciones) if operaciones else "—",
+                 "hint": "Ingresos del reporte divididos por operaciones.", "tone": "muted"},
                 {"label": "Registros horarios", "value": fmt_cantidad(len(horarios)),
                  "hint": "Filas del reporte resumido.", "tone": "green"},
             ])
