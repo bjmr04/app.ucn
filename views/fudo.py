@@ -1041,6 +1041,7 @@ def _importar_horario(user):
 
 
 def _render_conciliacion() -> None:
+    import json
     from collections import defaultdict
     from decimal import Decimal
     from io import BytesIO
@@ -1075,6 +1076,7 @@ def _render_conciliacion() -> None:
         productos = {str(p["id_producto"]): p for p in listar_productos(solo_activos=False)}
         h, d = defaultdict(Decimal), defaultdict(Decimal)
         pendientes, sin_costo = defaultdict(int), defaultdict(int)
+        costos, huellas = defaultdict(Decimal), defaultdict(list)
         for f in horario:
             jornada = date.fromisoformat(str(f["fecha_venta"])[:10])
             if int(f["hora"]) < 6:
@@ -1082,6 +1084,7 @@ def _render_conciliacion() -> None:
             if not todo and not (desde <= jornada <= hasta):
                 continue
             h[jornada.isoformat()] += Decimal(str(f["total_venta"]))
+            huellas[jornada.isoformat()].append(["horario", f])
         for f in detalle:
             fecha = str(f["fecha_venta"])[:10]
             d[fecha] += Decimal(str(f["total_venta"]))
@@ -1092,17 +1095,34 @@ def _render_conciliacion() -> None:
                 p = productos.get(str(pid), {})
                 if Decimal(str(p.get("costo_base") or 0)) <= 0 or Decimal(str(f.get("cantidad_total") or 0)) <= 0:
                     sin_costo[fecha] += 1
+                else:
+                    costos[fecha] += Decimal(str(p["costo_base"])) * Decimal(str(f["cantidad_total"]))
+            huellas[fecha].append(["detalle", f, productos.get(str(pid), {}).get("costo_base")])
     except Exception:
         st.error("No se pudieron consultar los reportes completos. Intenta nuevamente.")
         return
     if not h and not d:
         st.info("No hay reportes para el período seleccionado.")
         return
+    firmas = {k: hashlib.sha256(json.dumps(v, sort_keys=True, default=str).encode()).hexdigest() for k, v in huellas.items()}
+    confirmaciones = {}
+    try:
+        for fecha in sorted(h.keys() | d.keys()):
+            filas = client.table("hecho_conciliacion_ventas").select("huella_registros").eq("fecha_jornada", fecha).order("id_conciliacion", desc=True).limit(1).execute().data or []
+            if filas:
+                confirmaciones[fecha] = filas[0]["huella_registros"]
+    except Exception:
+        st.error("No se pudo consultar el historial de conciliaciones. Verifica los permisos de Supabase.")
+        return
     datos = []
     for fecha in sorted(h.keys() | d.keys()):
         a, b = h.get(fecha), d.get(fecha)
         estado = ("Sin reporte FUDO" if a is None else "Sin detalle" if b is None
                   else "Montos coincidentes" if a == b else "Diferencia de montos")
+        if fecha in confirmaciones and confirmaciones[fecha] != firmas[fecha]:
+            estado = "Requiere nueva revisión"
+        elif a is not None and b is not None and a == b:
+            estado = ("Datos incompletos" if pendientes[fecha] or sin_costo[fecha] else "Conciliado" if confirmaciones.get(fecha) == firmas[fecha] else "Pendiente de confirmación")
         datos.append({"Jornada": fecha, "Ingresos FUDO": a, "Ventas por producto": b,
                       "Diferencia FUDO - detalle": a-b if a is not None and b is not None else None,
                       "Proporción detalle (%)": round(b/a*100, 2) if a is not None and a > 0 and b is not None else None,
@@ -1111,7 +1131,7 @@ def _render_conciliacion() -> None:
         {"label": "Ingresos FUDO", "value": fmt_clp(sum(h.values())) if h else "—", "tone": "wine"},
         {"label": "Ventas por producto", "value": fmt_clp(sum(d.values())) if d else "—", "tone": "muted"},
         {"label": "Jornadas con ambos reportes", "value": fmt_cantidad(len(h.keys() & d.keys())), "tone": "green"},
-        {"label": "Jornadas con montos coincidentes", "value": fmt_cantidad(sum(x["Estado"] == "Montos coincidentes" for x in datos)), "tone": "muted"},
+        {"label": "Jornadas con montos coincidentes", "value": fmt_cantidad(sum(h[k] == d[k] for k in h.keys() & d.keys())), "tone": "muted"},
     ])
     st.info("La coincidencia de montos no acredita que sean las mismas operaciones. No se suman las fuentes ni se habilita automáticamente la rentabilidad global o por artista. Una fecha sin registros no equivale a ventas cero.")
     df = pd.DataFrame(datos)
@@ -1119,7 +1139,7 @@ def _render_conciliacion() -> None:
         df[campo] = pd.to_numeric(df[campo], errors="coerce")
     estados = st.multiselect(
         "Filtrar estado",
-        ["Diferencia de montos", "Montos coincidentes", "Sin detalle", "Sin reporte FUDO"],
+        ["Diferencia de montos", "Pendiente de confirmación", "Conciliado", "Requiere nueva revisión", "Datos incompletos", "Sin detalle", "Sin reporte FUDO"],
         key="conc_estados", placeholder="Seleccionar estados",
     )
     visible = df[df["Estado"].isin(estados)] if estados else df
@@ -1145,6 +1165,26 @@ def _render_conciliacion() -> None:
             f'<thead><tr>{cabecera}</tr></thead><tbody>{"".join(cuerpo)}</tbody></table></div>',
             unsafe_allow_html=True,
         )
+    st.markdown("### Confirmar conciliación")
+    elegibles = [k for k in sorted(h.keys() & d.keys()) if h[k] == d[k] and not pendientes[k] and not sin_costo[k] and confirmaciones.get(k) != firmas[k]]
+    if not elegibles:
+        st.info("No hay jornadas pendientes que cumplan las condiciones de confirmación.")
+    else:
+        fecha = st.selectbox("Jornada a confirmar", elegibles, format_func=fmt_fecha, key="conc_confirmar_fecha")
+        revisado = st.checkbox("Verifiqué que ambos reportes corresponden a la jornada completa y a las mismas ventas.", key="conc_revisado_" + fecha + firmas[fecha])
+        observaciones = st.text_area("Observaciones (opcional)", key="conc_observaciones")
+        if st.button("Confirmar conciliación", disabled=not revisado, key="conc_confirmar"):
+            usuario = st.session_state.get("user") or {}
+            responsable = usuario.get("id_usuario") or usuario.get("email") or usuario.get("username") or usuario.get("nombre")
+            if usuario.get("rol") != ADMINISTRADOR or not responsable:
+                st.error("No se pudo identificar al administrador.")
+            else:
+                try:
+                    client.table("hecho_conciliacion_ventas").insert({"fecha_jornada": fecha, "ingresos_fudo": str(h[fecha]), "ingresos_detalle": str(d[fecha]), "costo_estimado": str(costos[fecha]), "huella_registros": firmas[fecha], "confirmado_por": str(responsable), "observaciones": observaciones}).execute()
+                except Exception:
+                    st.error("No se pudo guardar la confirmación.")
+                else:
+                    st.rerun()
     salida = BytesIO()
     visible.to_excel(salida, index=False, sheet_name="Conciliacion", engine="openpyxl")
     st.download_button("Descargar conciliación Excel", salida.getvalue(), "Conciliacion_INKubiertos.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="conc_excel")
