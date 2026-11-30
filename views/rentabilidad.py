@@ -670,6 +670,31 @@ def render_rentabilidad() -> None:
             st.bar_chart(serie)
         elif consulta_horaria_ok:
             st.info("No hay ingresos horarios para el rango y agrupación seleccionados.")
+        if consulta_horaria_ok:
+            st.markdown("### Rentabilidad de jornadas conciliadas")
+            st.caption("Siempre por jornada comercial, independientemente de la agrupación del gráfico horario.")
+            try:
+                from services.conciliacion import consultar_conciliacion
+                _, h, d, pendientes_c, sin_costo_c, costos, firmas, confirmaciones = consultar_conciliacion(None if todo else desde, None if todo else hasta)
+                vigentes = [k for k in sorted(h.keys() & d.keys()) if h[k] == d[k] and not pendientes_c[k] and not sin_costo_c[k] and confirmaciones.get(k) == firmas[k]]
+                ventas_c = sum(h[k] for k in vigentes)
+                costo_c = sum(costos[k] for k in vigentes)
+                utilidad_c = ventas_c - costo_c
+                metric_grid([
+                    {"label": "Jornadas conciliadas", "value": f"{len(vigentes)} de {len(h)}", "tone": "default"},
+                    {"label": "Ingresos conciliados", "value": _clp(ventas_c) if vigentes else "—", "tone": "wine"},
+                    {"label": "Costo estimado conciliado", "value": _clp(costo_c) if vigentes else "—", "tone": "muted"},
+                    {"label": "Utilidad bruta conciliada", "value": _clp(utilidad_c) if vigentes else "—", "tone": "green"},
+                    {"label": "Margen conciliado", "value": _pct(100 * utilidad_c / ventas_c) if ventas_c > 0 else "—", "tone": "default"},
+                    {"label": "Cobertura de ingresos FUDO", "value": _pct(100 * ventas_c / sum(h.values())) if sum(h.values()) > 0 else "—", "tone": "muted"},
+                ])
+                if vigentes:
+                    st.dataframe(pd.DataFrame([{"Jornada": fmt_fecha(k), "Ingresos": _clp(h[k]), "Costo estimado": _clp(costos[k]), "Utilidad bruta": _clp(h[k]-costos[k]), "Margen": _pct(100*(h[k]-costos[k])/h[k]) if h[k]>0 else "—"} for k in vigentes]), hide_index=True, width="stretch")
+                else:
+                    st.info("No hay jornadas con conciliación vigente en el período.")
+                st.caption("Solo confirmaciones vigentes. Costos base actuales; no incluye pagos de artistas ni otros gastos. No representa utilidad contable.")
+            except Exception:
+                st.warning("No se pudo verificar la vigencia de las conciliaciones. Rentabilidad conciliada no disponible.")
         if consulta_horaria_ok and (horarios or jornadas):
             if not resumen.get("con_datos"):
                 st.caption("Sin ventas detalladas por producto. Costo, utilidad y margen no disponibles.")
@@ -702,7 +727,7 @@ def render_rentabilidad() -> None:
         if evento_filtro is None and consulta_horaria_ok and horarios:
             st.info(
                 f"Reporte horario: {_clp(ingresos)}. Detalle importado: {_clp(total_detalle)}. "
-                "Son fuentes independientes; no se ha verificado que correspondan a las mismas operaciones. "
+                "Las fuentes no se suman; solo las jornadas con confirmación vigente se consideran conciliadas. "
                 "No se calcula cobertura global ni margen general del negocio."
             )
         if costeados < registros or resumen.get("truncado"):
@@ -724,7 +749,7 @@ def render_rentabilidad() -> None:
     metric_grid(
         [
             {
-                "label": "Ventas reales",
+                "label": "Ventas del detalle",
                 "value": _clp(resumen.get("ventas_totales")),
                 "hint": hint_ventas,
                 "tone": "wine",
