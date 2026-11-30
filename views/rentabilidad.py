@@ -134,6 +134,21 @@ def _tabla_eventos(filas: List[Dict[str, Any]]) -> str:
     )
 
 
+def _grafico_barras(datos, etiqueta, valor, horizontal=False):
+    import altair as alt
+    categoria = alt.X(etiqueta, type="nominal", sort=None, axis=alt.Axis(labelAngle=0, labelLimit=220), title=None)
+    medida = alt.Y(valor, type="quantitative", scale=alt.Scale(zero=True), title=None)
+    if horizontal:
+        categoria = alt.Y(etiqueta, type="nominal", sort=None, title=None)
+        medida = alt.X(valor, type="quantitative", scale=alt.Scale(zero=True), title=None)
+    grafico = alt.Chart(datos).mark_bar(color="#850021").encode(
+        x=medida if horizontal else categoria,
+        y=categoria if horizontal else medida,
+        tooltip=[alt.Tooltip(etiqueta, type="nominal"), alt.Tooltip(valor, type="quantitative", format=",.0f")],
+    ).properties(height=300)
+    st.altair_chart(grafico, use_container_width=True)
+
+
 def _graficos(resumen: Dict[str, Any]) -> None:
     categorias = resumen.get("por_categoria") or []
     ventas_por_nombre = {}
@@ -169,11 +184,7 @@ def _graficos(resumen: Dict[str, Any]) -> None:
                     for fila in categorias
                 ]
             )
-            st.bar_chart(
-                datos.set_index("Categoría"),
-                height=300,
-                width="stretch",
-            )
+            _grafico_barras(datos, "Categoría", "Utilidad estimada")
         else:
             st.caption("Sin ventas con costo para agrupar por categoría.")
 
@@ -194,11 +205,7 @@ def _graficos(resumen: Dict[str, Any]) -> None:
                     for fila in top
                 ]
             )
-            st.bar_chart(
-                datos.set_index("Producto"),
-                height=300,
-                width="stretch",
-            )
+            _grafico_barras(datos, "Producto", "Ventas", horizontal=True)
             st.caption("Hasta 10 productos vinculados con mayores ventas informadas, con o sin costo válido.")
         else:
             st.caption("Sin ventas vinculadas para agrupar por producto.")
@@ -687,7 +694,9 @@ def render_rentabilidad() -> None:
                 {"label": "Promedio de ingresos", "value": _clp(ingresos / len(serie)),
                  "hint": "Solo fechas o jornadas con registros importados.", "tone": "muted"},
             ])
-            st.bar_chart(serie)
+            datos_grafico = serie.rename("Ingresos").reset_index()
+            datos_grafico["Jornada"] = datos_grafico["fecha_venta"].map(fmt_fecha)
+            _grafico_barras(datos_grafico, "Jornada", "Ingresos")
         elif consulta_horaria_ok:
             st.info("No hay ingresos horarios para el rango y agrupación seleccionados.")
         if consulta_horaria_ok:
