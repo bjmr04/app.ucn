@@ -642,6 +642,34 @@ def render_rentabilidad() -> None:
     else:
         st.caption("El reporte horario no se atribuye a eventos registrados.")
 
+    if resumen.get("con_datos"):
+        total_detalle = resumen.get("ventas_totales")
+        monto_costeado = resumen.get("monto_con_costo")
+        registros = int(resumen.get("total_registros") or 0)
+        costeados = int(resumen.get("ventas_con_costo") or 0)
+        cobertura = (100 * (monto_costeado or 0) / total_detalle
+                     if total_detalle is not None and total_detalle > 0
+                     and not resumen.get("registros_sin_total")
+                     and not resumen.get("truncado")
+                     and 0 <= (monto_costeado or 0) <= total_detalle else None)
+        st.markdown("### Cobertura de costos del detalle")
+        metric_grid([
+            {"label": "Ventas detalladas con costo", "value": _clp(monto_costeado),
+             "hint": "Monto de ventas con producto, cantidad y costo válidos.", "tone": "green"},
+            {"label": "Cobertura monetaria del detalle", "value": _pct(cobertura),
+             "hint": "No representa cobertura de todas las ventas FUDO.", "tone": "muted"},
+            {"label": "Registros con costo", "value": f"{costeados} de {registros}",
+             "hint": "Registros detallados analizados.", "tone": "default"},
+        ])
+        if evento_filtro is None and consulta_horaria_ok and horarios:
+            st.info(
+                f"Reporte horario: {_clp(ingresos)}. Detalle importado: {_clp(total_detalle)}. "
+                "Son fuentes independientes; no se ha verificado que correspondan a las mismas operaciones. "
+                "No se calcula cobertura global ni margen general del negocio."
+            )
+        if costeados < registros or resumen.get("truncado"):
+            st.warning("Cobertura parcial: la utilidad y el margen corresponden solo al detalle con costo estimable.")
+
     registros_sin_total = int(resumen.get("registros_sin_total") or 0)
     registros_sin_cantidad = int(resumen.get("registros_sin_cantidad") or 0)
     pendientes = int(resumen.get("ventas_pendientes") or 0)
@@ -703,7 +731,7 @@ def render_rentabilidad() -> None:
                 "tone": "green",
             },
             {
-                "label": "Margen estimado",
+                "label": "Margen del detalle con costo",
                 "value": _pct(resumen.get("margen_estimado")),
                 "hint": "Sobre las ventas que sí tienen costo estimado.",
                 "tone": "default",
