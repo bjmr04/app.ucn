@@ -2,7 +2,7 @@
 
 Tres pestañas: importación guiada con confirmación explícita, vinculación
 manual de productos pendientes y consulta de ventas recientes. No muestra
-`datos_raw` en las tablas y no vincula productos ni eventos automáticamente.
+`datos_raw` en las tablas y vincula productos por coincidencia única; no asigna eventos automáticamente.
 """
 from __future__ import annotations
 
@@ -690,7 +690,7 @@ def _render_analisis(
     )
     st.caption(
         "Solo se guardarán los registros válidos y no duplicados. Los productos "
-        "quedarán pendientes de vinculación hasta que los relaciones manualmente."
+        "se vincularán automáticamente si existe una coincidencia única; los demás quedarán pendientes."
     )
     if st.button(
         "Confirmar importación",
@@ -772,7 +772,7 @@ def _render_pendientes(user: Dict[str, Any]) -> None:
 
     st.caption(
         "Estas ventas conservan el nombre de producto informado por FUDO. "
-        "La vinculación es manual: no se asignan coincidencias automáticas."
+        "Los productos sin coincidencia única se vinculan manualmente."
     )
 
     if not pendientes:
@@ -1175,7 +1175,7 @@ def _render_conciliacion() -> None:
         observaciones = st.text_area("Observaciones (opcional)", key="conc_observaciones")
         if st.button("Confirmar conciliación", disabled=not revisado, key="conc_confirmar"):
             usuario = st.session_state.get("user") or {}
-            responsable = usuario.get("id_usuario") or usuario.get("email") or usuario.get("username") or usuario.get("nombre")
+            responsable = usuario.get("rut_usuario")
             if usuario.get("rol") != ADMINISTRADOR or not responsable:
                 st.error("No se pudo identificar al administrador.")
             else:
