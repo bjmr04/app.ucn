@@ -450,6 +450,71 @@ def _ventas_horarias(desde, hasta):
     return filas
 
 
+def _jornadas_horarias(filas, desde=None, hasta=None):
+    """Agrupa horas FUDO por jornada comercial, sin alterar la fecha original."""
+    from datetime import date
+    from decimal import Decimal
+
+    jornadas = {}
+    for fila in filas:
+        fecha = date.fromisoformat(str(fila["fecha_venta"])[:10])
+        if int(fila["hora"]) < 6:
+            fecha -= timedelta(days=1)
+        if (desde is not None and fecha < desde) or (hasta is not None and fecha > hasta):
+            continue
+        jornadas[fecha] = jornadas.get(fecha, Decimal(0)) + Decimal(str(fila["total_venta"]))
+    return jornadas
+
+
+def _artistas_por_jornada(eventos, jornadas, desde=None, hasta=None):
+    """Compara ingresos observados; no atribuye utilidad sin detalle conciliado."""
+    from datetime import date
+
+    fechas_evento = set()
+    visitas = {}
+    sin_fecha = 0
+    for evento in eventos:
+        if not evento.get("fecha_evento"):
+            sin_fecha += 1
+            continue
+        fecha = date.fromisoformat(str(evento["fecha_evento"])[:10])
+        fechas_evento.add(fecha)
+        if (desde is not None and fecha < desde) or (hasta is not None and fecha > hasta):
+            continue
+        visitas.setdefault(fecha, []).append(evento)
+    normales = [monto for fecha, monto in jornadas.items() if fecha not in fechas_evento]
+    promedio = sum(normales) / len(normales) if normales else None
+    st.markdown("### Rentabilidad por artista")
+    st.caption("Jornada comercial: 06:00 a 05:59 del día siguiente. Solo jornadas con registros horarios importados.")
+    if sin_fecha:
+        st.warning(f"{sin_fecha} evento(s) sin fecha: podrían afectar la clasificación de jornadas sin evento.")
+    metric_grid([
+        {"label": "Ventas de una jornada sin evento registrado", "value": _clp(promedio),
+         "hint": f"Promedio de {len(normales)} jornada(s) con datos.", "tone": "muted"},
+        {"label": "Jornadas con evento y ventas", "value": fmt_cantidad(sum(f in jornadas for f in visitas)),
+         "hint": "No equivale a ganancia por artista.", "tone": "wine"},
+    ])
+    filas = []
+    for fecha, grupo in sorted(visitas.items(), reverse=True):
+        monto = jornadas.get(fecha)
+        pagos = [e.get("costo_artista") for e in grupo]
+        from decimal import Decimal
+        pago = sum(Decimal(str(p)) for p in pagos) if all(p is not None for p in pagos) else None
+        filas.append({
+            "Jornada": fecha.isoformat(),
+            "Artistas": " / ".join(str(e.get("nombre_artista") or "Sin artista") for e in grupo),
+            "Ventas jornada": _clp(monto),
+            "Ventas vs. normal": _clp(monto - promedio) if monto is not None and promedio is not None else "—",
+            "Pago artistas": _clp(pago),
+            "Ganancia estimada": "No disponible",
+        })
+    if filas:
+        st.dataframe(pd.DataFrame(filas), hide_index=True, width="stretch")
+    else:
+        st.info("No hay eventos con fecha en el período.")
+    st.info("Las ventas corresponden a la jornada completa, no a cada artista. No se reparten entre artistas ni se calcula ganancia hasta conciliar el detalle de productos y costos con la jornada. Los días sin registros no se consideran ventas cero; una jornada importada puede estar incompleta.")
+
+
 def render_rentabilidad() -> None:
     """Renderiza el resumen de rentabilidad estimada."""
     user = st.session_state.get("user") or {}
@@ -537,9 +602,14 @@ def render_rentabilidad() -> None:
 
     # El reporte horario y el detalle pueden representar las mismas ventas.
     # Se muestran por separado hasta contar con una conciliación verificable.
+    jornadas = {}
+    consulta_horaria_ok = False
     if evento_filtro is None:
         try:
             horarios = _ventas_horarias(None if todo else desde, None if todo else hasta)
+            filas_jornada = horarios if todo else _ventas_horarias(desde, hasta + timedelta(days=1))
+            jornadas = _jornadas_horarias(filas_jornada, None if todo else desde, None if todo else hasta)
+            consulta_horaria_ok = True
         except Exception:
             st.error("No se pudo consultar el reporte horario de FUDO.")
             horarios = []
@@ -565,6 +635,8 @@ def render_rentabilidad() -> None:
             st.bar_chart(diario.groupby("fecha_venta")["total_venta"].sum())
             if not resumen.get("con_datos"):
                 st.caption("Sin ventas detalladas por producto. Costo, utilidad y margen no disponibles.")
+                if consulta_horaria_ok:
+                    _artistas_por_jornada(eventos, jornadas, None if todo else desde, None if todo else hasta)
                 return
             st.markdown("### Rentabilidad del detalle por producto")
     else:
@@ -720,7 +792,13 @@ def render_rentabilidad() -> None:
             )
 
     st.markdown("---")
-    _seccion_artistas(resumen.get("artistas"), evento_filtro is not None)
+    if evento_filtro is None:
+        if consulta_horaria_ok:
+            _artistas_por_jornada(eventos, jornadas, None if todo else desde, None if todo else hasta)
+        else:
+            st.warning("Rentabilidad por artista no disponible: no se pudo consultar el reporte horario.")
+    else:
+        _seccion_artistas(None, True)
 
     eventos_agrupados = resumen.get("eventos") or []
     eventos_con_id = [
