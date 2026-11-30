@@ -39,7 +39,7 @@ CAMPOS_DESTINO = {
     "cantidad_total": "Cantidad vendida",
     "producto_identificado": "Producto",
 }
-CAMPOS_REQUERIDOS = ("fecha_venta", "total_venta", "producto_identificado")
+CAMPOS_REQUERIDOS = ("fecha_venta", "total_venta", "producto_identificado", "cantidad_total")
 
 _CAMPOS_FECHA = ("fecha_venta", "fecha", "Fecha", "fecha de venta", "Fecha Venta")
 _CAMPOS_TOTAL = ("total_venta", "total", "monto", "Total", "Monto", "Total Venta")
@@ -431,17 +431,15 @@ class FudoImportService:
     def _validar_preliminar(self, df: pd.DataFrame) -> Dict:
         """Comprobaciones generales de columnas antes de validar cada fila."""
         advertencias: List[str] = []
+        errores: List[str] = []
         if "fecha_venta" not in df.columns and "fecha" not in df.columns:
             advertencias.append("No se detectó una columna de fecha de venta.")
         if not {"total_venta", "total", "monto"} & set(df.columns):
             advertencias.append("No se detectó una columna de total o monto.")
         if not {"cantidad_total", "cantidad"} & set(df.columns):
-            advertencias.append(
-                "No se detectó una columna de cantidad. El costo estimado no "
-                "podrá calcularse para estas ventas."
-            )
+            errores.append("No se detectó la columna obligatoria de cantidad.")
         return {
-            "errores": [],
+            "errores": errores,
             "advertencias": advertencias,
             "filas_con_datos": len(df.dropna(how="all")),
         }
@@ -499,21 +497,11 @@ class FudoImportService:
             elif total is not None and total < 0:
                 errores_fila.append("El total de venta no puede ser negativo.")
 
-            cantidad: Optional[float] = None
-            if "cantidad_total" in mapeo.values():
-                cantidad, error_cantidad = _numero(fila.get("cantidad_total"))
-                if error_cantidad:
-                    advertencias_fila.append(
-                        "Cantidad vendida no informada o inválida; el costo "
-                        "estimado no se calculará para este registro."
-                    )
-                elif cantidad is not None and cantidad < 0:
-                    errores_fila.append("La cantidad vendida no puede ser negativa.")
-                elif cantidad == 0:
-                    advertencias_fila.append(
-                        "La cantidad vendida es cero; el costo estimado no se "
-                        "calculará para este registro."
-                    )
+            cantidad, error_cantidad = _numero(fila.get("cantidad_total"))
+            if error_cantidad:
+                errores_fila.append(f"Cantidad vendida: {error_cantidad}")
+            elif cantidad is None or round(cantidad, 4) <= 0:
+                errores_fila.append("La cantidad vendida debe ser mayor que cero.")
 
             producto = _texto(fila.get("producto_identificado"))
             if not producto:
@@ -654,11 +642,6 @@ class FudoImportService:
                 )
 
         advertencias_generales: List[str] = []
-        if "cantidad_total" not in mapeo.values():
-            advertencias_generales.append(
-                "No se mapeó la cantidad vendida. Las ventas se importarán, "
-                "pero no podrán incluirse en el costo ni en la utilidad estimada."
-            )
 
         resultado: Dict[str, Any] = {
             "total_filas": total_filas,
@@ -894,8 +877,9 @@ class FudoImportService:
                 registro["total_venta"] = round(total, 2)
 
             cantidad, _ = _numero(_primer_valor(row, _CAMPOS_CANTIDAD))
-            if cantidad is not None and cantidad >= 0:
-                registro["cantidad_total"] = round(cantidad, 4)
+            if cantidad is None or round(cantidad, 4) <= 0:
+                return None
+            registro["cantidad_total"] = round(cantidad, 4)
 
             producto = _texto(_primer_valor(row, _CAMPOS_PRODUCTO))
             if producto:
