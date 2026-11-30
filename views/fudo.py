@@ -510,8 +510,8 @@ def _render_importar(user: Dict[str, Any]) -> None:
     st.markdown("**Mapeo de columnas**")
     st.caption(
         "Relaciona las columnas del archivo con los campos de INKubiertos. "
-        "La fecha, el total y el producto son obligatorios. La cantidad es "
-        "opcional, pero sin ella no se puede estimar el costo."
+        "La fecha, el total, el producto y la cantidad son obligatorios. "
+        "La cantidad debe ser mayor que cero."
     )
 
     usadas: set[str] = set()
