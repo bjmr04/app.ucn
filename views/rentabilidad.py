@@ -136,12 +136,23 @@ def _tabla_eventos(filas: List[Dict[str, Any]]) -> str:
 
 def _graficos(resumen: Dict[str, Any]) -> None:
     categorias = resumen.get("por_categoria") or []
-    productos = resumen.get("por_producto") or []
+    ventas_por_nombre = {}
+    for filas, campo in (
+        (resumen.get("por_producto") or [], "ventas"),
+        (resumen.get("sin_costo") or [], "monto"),
+    ):
+        for fila in filas:
+            nombre = str(fila.get("producto") or "Sin nombre")
+            ventas_por_nombre[nombre] = ventas_por_nombre.get(nombre, 0.0) + float(fila.get(campo) or 0)
+    productos = [
+        {"producto": nombre, "ventas": monto}
+        for nombre, monto in ventas_por_nombre.items()
+    ]
 
     if not categorias and not productos:
         mostrar_vacio(
-            "Aún no hay ventas identificadas con costo base válido para "
-            "graficar. Cuando vincules productos y tengan costo, aparecerán aquí."
+            "Aún no hay ventas identificadas para "
+            "graficar. Vincula los productos para ver sus ventas."
         )
         return
 
@@ -167,7 +178,7 @@ def _graficos(resumen: Dict[str, Any]) -> None:
             st.caption("Sin ventas con costo para agrupar por categoría.")
 
     with col_producto:
-        st.markdown("**Ventas por producto**")
+        st.markdown("**Ventas por producto vinculado**")
         if productos:
             top = sorted(
                 productos,
@@ -188,9 +199,9 @@ def _graficos(resumen: Dict[str, Any]) -> None:
                 height=300,
                 width="stretch",
             )
-            st.caption("Se muestran los 10 productos con mayores ventas estimadas.")
+            st.caption("Hasta 10 productos vinculados con mayores ventas informadas, con o sin costo válido.")
         else:
-            st.caption("Sin ventas con costo para agrupar por producto.")
+            st.caption("Sin ventas vinculadas para agrupar por producto.")
 
 
 ESTADOS_VISITA = {
