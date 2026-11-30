@@ -1040,6 +1040,85 @@ def _importar_horario(user):
     _render_resumen_horario(contenido, archivo.name, user, firma)
 
 
+def _render_conciliacion() -> None:
+    from collections import defaultdict
+    from decimal import Decimal
+    from io import BytesIO
+    from repositories.ventas import VentasFudoRepository
+
+    st.subheader("Conciliación de reportes")
+    st.caption("Comparación por fecha calendario original. El detalle no contiene hora de venta.")
+    c1, c2, c3 = st.columns(3)
+    desde = c1.date_input("Desde", hoy_chile() - timedelta(days=30), format="DD/MM/YYYY", key="conc_desde")
+    hasta = c2.date_input("Hasta", hoy_chile(), format="DD/MM/YYYY", key="conc_hasta")
+    todo = c3.checkbox("Todo el período", value=True, key="conc_todo")
+    if not todo and desde > hasta:
+        st.warning("El rango de fechas no es válido.")
+        return
+    def consultar(tabla, campos, orden):
+        filas = []
+        while True:
+            q = client.table(tabla).select(campos)
+            if not todo:
+                q = q.gte("fecha_venta", desde.isoformat()).lte("fecha_venta", hasta.isoformat())
+            for campo in orden:
+                q = q.order(campo)
+            lote = q.range(len(filas), len(filas)+499).execute().data or []
+            filas.extend(lote)
+            if len(lote) < 500:
+                return filas
+    try:
+        client = VentasFudoRepository().client
+        horario = consultar("hecho_venta_resumen_fudo", "fecha_venta,hora,total_venta", ["fecha_venta", "hora"])
+        detalle = consultar("hecho_venta_fudo", "id_venta_fudo,fecha_venta,total_venta,cantidad_total,id_producto_relacionado", ["fecha_venta", "id_venta_fudo"])
+        productos = {str(p["id_producto"]): p for p in listar_productos(solo_activos=False)}
+        h, d = defaultdict(Decimal), defaultdict(Decimal)
+        pendientes, sin_costo = defaultdict(int), defaultdict(int)
+        for f in horario:
+            h[str(f["fecha_venta"])[:10]] += Decimal(str(f["total_venta"]))
+        for f in detalle:
+            fecha = str(f["fecha_venta"])[:10]
+            d[fecha] += Decimal(str(f["total_venta"]))
+            pid = f.get("id_producto_relacionado")
+            if pid is None:
+                pendientes[fecha] += 1
+            else:
+                p = productos.get(str(pid), {})
+                if Decimal(str(p.get("costo_base") or 0)) <= 0 or Decimal(str(f.get("cantidad_total") or 0)) <= 0:
+                    sin_costo[fecha] += 1
+    except Exception:
+        st.error("No se pudieron consultar los reportes completos. Intenta nuevamente.")
+        return
+    if not h and not d:
+        st.info("No hay reportes para el período seleccionado.")
+        return
+    datos = []
+    for fecha in sorted(h.keys() | d.keys()):
+        a, b = h.get(fecha), d.get(fecha)
+        estado = ("Sin reporte FUDO" if a is None else "Sin detalle" if b is None
+                  else "Montos coincidentes" if a == b else "Diferencia de montos")
+        datos.append({"Fecha": fecha, "Ingresos FUDO": a, "Ventas por producto": b,
+                      "Diferencia FUDO - detalle": a-b if a is not None and b is not None else None,
+                      "Proporción detalle (%)": round(b/a*100, 2) if a is not None and a > 0 and b is not None else None,
+                      "Pendientes de vincular": pendientes[fecha], "Sin costo estimable": sin_costo[fecha], "Estado": estado})
+    metric_grid([
+        {"label": "Ingresos FUDO", "value": fmt_clp(sum(h.values())) if h else "—", "tone": "wine"},
+        {"label": "Ventas por producto", "value": fmt_clp(sum(d.values())) if d else "—", "tone": "muted"},
+        {"label": "Fechas con ambos reportes", "value": fmt_cantidad(len(h.keys() & d.keys())), "tone": "green"},
+        {"label": "Fechas con montos coincidentes", "value": fmt_cantidad(sum(x["Estado"] == "Montos coincidentes" for x in datos)), "tone": "muted"},
+    ])
+    st.info("La coincidencia de montos no acredita que sean las mismas operaciones. No se suman las fuentes ni se habilita automáticamente la rentabilidad global o por artista. Una fecha sin registros no equivale a ventas cero.")
+    df = pd.DataFrame(datos)
+    for campo in ("Ingresos FUDO", "Ventas por producto", "Diferencia FUDO - detalle", "Proporción detalle (%)"):
+        df[campo] = pd.to_numeric(df[campo], errors="coerce")
+    estados = st.multiselect("Filtrar estado", sorted(df["Estado"].unique()), key="conc_estados")
+    visible = df[df["Estado"].isin(estados)] if estados else df
+    st.dataframe(visible.assign(Fecha=pd.to_datetime(visible["Fecha"]).dt.date), hide_index=True, width="stretch", column_config={"Fecha": st.column_config.DateColumn("Fecha", format="DD/MM/YYYY")})
+    salida = BytesIO()
+    visible.to_excel(salida, index=False, sheet_name="Conciliacion", engine="openpyxl")
+    st.download_button("Descargar conciliación Excel", salida.getvalue(), "Conciliacion_INKubiertos.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="conc_excel")
+
+
 def render_fudo() -> None:
     user = st.session_state.get("user") or {}
     if user.get("rol") != ADMINISTRADOR:
@@ -1073,7 +1152,11 @@ def render_fudo() -> None:
         with st.container(border=True):
             st.subheader("Conciliación de reportes")
             st.write("Revisión de diferencias entre los ingresos horarios y el detalle de productos.")
-            st.caption("Pendiente de implementación. Por ahora los reportes se mantienen independientes.")
+            if st.button("Abrir conciliación de reportes", key="gestion_abrir_conciliacion", type="primary", width="stretch"):
+                st.session_state["gestion_ventas_seccion"] = "conciliacion"
+                st.rerun()
+    elif seccion == "conciliacion":
+        _render_conciliacion()
     elif seccion == "horario":
         st.subheader("Reporte de ventas FUDO")
         importar, historial = st.tabs(["Importar reporte horario", "Historial horario"])
