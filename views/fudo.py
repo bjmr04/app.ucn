@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import unicodedata
-from datetime import timedelta
+from datetime import date, timedelta
 from html import escape
 from typing import Any, Dict, List
 
@@ -885,7 +885,8 @@ def _render_historial_horario() -> None:
                 "fecha_venta,hora,total_venta,cantidad_operaciones"
             )
             if not todo:
-                q = q.gte("fecha_venta", desde.isoformat()).lte("fecha_venta", hasta.isoformat())
+                fin = hasta + timedelta(days=1) if tabla == "hecho_venta_resumen_fudo" else hasta
+                q = q.gte("fecha_venta", desde.isoformat()).lte("fecha_venta", fin.isoformat())
             lote = q.order("fecha_venta").order("hora").range(len(filas), len(filas)+499).execute().data or []
             filas.extend(lote)
             if len(lote) < 500:
@@ -1047,7 +1048,7 @@ def _render_conciliacion() -> None:
     from repositories.ventas import VentasFudoRepository
 
     st.subheader("Conciliación de reportes")
-    st.caption("Comparación por fecha calendario original. El detalle no contiene hora de venta.")
+    st.caption("Comparación por jornada comercial (06:00 a 05:59 del día siguiente). La fecha del detalle representa la jornada comercial.")
     c1, c2, c3 = st.columns(3)
     todo = c3.checkbox("Todo el período", value=True, key="conc_todo")
     desde = c1.date_input("Desde", hoy_chile() - timedelta(days=30), format="DD/MM/YYYY", key="conc_desde", disabled=todo)
@@ -1075,7 +1076,12 @@ def _render_conciliacion() -> None:
         h, d = defaultdict(Decimal), defaultdict(Decimal)
         pendientes, sin_costo = defaultdict(int), defaultdict(int)
         for f in horario:
-            h[str(f["fecha_venta"])[:10]] += Decimal(str(f["total_venta"]))
+            jornada = date.fromisoformat(str(f["fecha_venta"])[:10])
+            if int(f["hora"]) < 6:
+                jornada -= timedelta(days=1)
+            if not todo and not (desde <= jornada <= hasta):
+                continue
+            h[jornada.isoformat()] += Decimal(str(f["total_venta"]))
         for f in detalle:
             fecha = str(f["fecha_venta"])[:10]
             d[fecha] += Decimal(str(f["total_venta"]))
@@ -1097,15 +1103,15 @@ def _render_conciliacion() -> None:
         a, b = h.get(fecha), d.get(fecha)
         estado = ("Sin reporte FUDO" if a is None else "Sin detalle" if b is None
                   else "Montos coincidentes" if a == b else "Diferencia de montos")
-        datos.append({"Fecha": fecha, "Ingresos FUDO": a, "Ventas por producto": b,
+        datos.append({"Jornada": fecha, "Ingresos FUDO": a, "Ventas por producto": b,
                       "Diferencia FUDO - detalle": a-b if a is not None and b is not None else None,
                       "Proporción detalle (%)": round(b/a*100, 2) if a is not None and a > 0 and b is not None else None,
                       "Pendientes de vincular": pendientes[fecha], "Sin costo estimable": sin_costo[fecha], "Estado": estado})
     metric_grid([
         {"label": "Ingresos FUDO", "value": fmt_clp(sum(h.values())) if h else "—", "tone": "wine"},
         {"label": "Ventas por producto", "value": fmt_clp(sum(d.values())) if d else "—", "tone": "muted"},
-        {"label": "Fechas con ambos reportes", "value": fmt_cantidad(len(h.keys() & d.keys())), "tone": "green"},
-        {"label": "Fechas con montos coincidentes", "value": fmt_cantidad(sum(x["Estado"] == "Montos coincidentes" for x in datos)), "tone": "muted"},
+        {"label": "Jornadas con ambos reportes", "value": fmt_cantidad(len(h.keys() & d.keys())), "tone": "green"},
+        {"label": "Jornadas con montos coincidentes", "value": fmt_cantidad(sum(x["Estado"] == "Montos coincidentes" for x in datos)), "tone": "muted"},
     ])
     st.info("La coincidencia de montos no acredita que sean las mismas operaciones. No se suman las fuentes ni se habilita automáticamente la rentabilidad global o por artista. Una fecha sin registros no equivale a ventas cero.")
     df = pd.DataFrame(datos)
@@ -1118,11 +1124,11 @@ def _render_conciliacion() -> None:
     )
     visible = df[df["Estado"].isin(estados)] if estados else df
     if visible.empty:
-        st.info("No hay fechas para los estados seleccionados.")
+        st.info("No hay jornadas para los estados seleccionados.")
     else:
         cuerpo = []
         for fila in visible.to_dict("records"):
-            valores = [fmt_fecha(fila["Fecha"])]
+            valores = [fmt_fecha(fila["Jornada"])]
             for campo in ("Ingresos FUDO", "Ventas por producto", "Diferencia FUDO - detalle"):
                 valores.append("—" if pd.isna(fila[campo]) else fmt_clp(fila[campo]))
             proporcion = fila["Proporción detalle (%)"]
@@ -1197,7 +1203,7 @@ def render_fudo() -> None:
                                "Plantilla_Ventas_INKubiertos.xlsx",
                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                                key="gestion_plantilla")
-            st.caption("Completa una fila por producto vendido. Usa un identificador de venta y conserva los identificadores al reimportar. Total Venta es el monto de la línea, no el precio unitario. No ingreses costos.")
+            st.caption("Completa una fila por producto vendido. Fecha corresponde a la jornada comercial (06:00 a 05:59 del día siguiente), no necesariamente al día calendario de la venta. Usa un identificador de venta y conserva los identificadores al reimportar. Total Venta es el monto de la línea, no el precio unitario. No ingreses costos.")
             _render_importar(user)
         with pendientes:
             _render_pendientes(user)
