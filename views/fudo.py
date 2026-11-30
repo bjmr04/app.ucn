@@ -30,6 +30,7 @@ from ui.layout import metric_grid, page_header, status_badge
 from ui.state import flash, go, render_flash
 
 SUGERENCIAS = {
+    "referencia_venta": ("id venta", "id_venta", "ticket", "folio", "comanda", "referencia"),
     "fecha_venta": ("fecha", "date", "dia"),
     "total_venta": ("total", "monto", "importe", "valor"),
     "cantidad_total": ("cantidad", "qty", "unidades", "unidad"),
@@ -510,7 +511,7 @@ def _render_importar(user: Dict[str, Any]) -> None:
     st.markdown("**Mapeo de columnas**")
     st.caption(
         "Relaciona las columnas del archivo con los campos de INKubiertos. "
-        "La fecha, el total, el producto y la cantidad son obligatorios. "
+        "La fecha, el ID de venta, el total, el producto y la cantidad son obligatorios. "
         "La cantidad debe ser mayor que cero."
     )
 
