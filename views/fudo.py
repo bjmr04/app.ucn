@@ -673,10 +673,13 @@ def _render_analisis(
 
     importables = int(analisis.get("importables") or 0)
     if importables == 0:
-        st.info(
-            "No hay registros válidos para importar. Corrige el archivo o "
-            "ajusta el mapeo y vuelve a validar."
-        )
+        if int(analisis.get("duplicados") or 0) > 0 and not int(analisis.get("con_error") or 0):
+            st.info("Todos los registros válidos ya existen. No se agregaron ventas.")
+        else:
+            st.info(
+                "No hay registros válidos para importar. Corrige el archivo o "
+                "ajusta el mapeo y vuelve a validar."
+            )
         return
 
     confirmado = st.checkbox(
