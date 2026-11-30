@@ -408,7 +408,7 @@ def _render_importar(user: Dict[str, Any]) -> None:
 
     upload_id = int(st.session_state.get("fudo_upload_id", 0))
     archivo = st.file_uploader(
-        "Archivo exportado desde FUDO",
+        "Archivo de ventas por producto",
         type=["csv", "xlsx", "xls"],
         key=f"fudo_upload_{upload_id}",
         max_upload_size=25,
@@ -479,7 +479,7 @@ def _render_importar(user: Dict[str, Any]) -> None:
 
     # Un libro horario nunca debe pasar por el mapeo de productos.
     if "Evolución de ventas" in hojas:
-        _render_resumen_horario(contenido, nombre_archivo, user, firma_corta)
+        st.error("Este archivo corresponde al reporte horario. Regresa a Gestión de ventas y selecciona Reporte de ventas FUDO.")
         return
 
     columnas = list(
@@ -997,37 +997,102 @@ def _render_ventas(user: Dict[str, Any]) -> None:
         )
 
 
+def _plantilla_ventas():
+    from io import BytesIO
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+
+    libro = Workbook()
+    hoja = libro.active
+    hoja.title = "Detalle FUDO"
+    hoja.append(["Fecha", "ID Venta", "Producto", "Cantidad", "Total Venta"])
+    for celda in hoja[1]:
+        celda.font = Font(bold=True, color="FFFFFF")
+        celda.fill = PatternFill("solid", fgColor="850021")
+    for columna, ancho in zip("ABCDE", [18, 22, 42, 15, 20]):
+        hoja.column_dimensions[columna].width = ancho
+    for fila in range(2, 502):
+        hoja.cell(fila, 1).number_format = "dd/mm/yyyy"
+        hoja.cell(fila, 2).number_format = "@"
+    hoja.freeze_panes = "A2"
+    salida = BytesIO()
+    libro.save(salida)
+    return salida.getvalue()
+
+
+def _importar_horario(user):
+    st.caption("Selecciona el Excel original de FUDO con la hoja Evolución de ventas.")
+    archivo = st.file_uploader("Reporte horario original FUDO", type=["xlsx", "xls"],
+                               key="gestion_horario_upload", max_upload_size=25)
+    if archivo is None:
+        return
+    contenido = archivo.getvalue()
+    try:
+        inspeccion = inspeccionar_archivo(contenido, archivo.name, usuario=user)
+    except (ErrorDatos, AuthorizationError) as exc:
+        st.error(str(getattr(exc, "mensaje", exc)))
+        return
+    if "Evolución de ventas" not in (inspeccion.get("hojas") or []):
+        st.error("Este archivo no contiene la hoja Evolución de ventas. Si es un detalle de productos, utiliza Ventas por producto.")
+        return
+    firma = hashlib.sha256(contenido).hexdigest()[:12]
+    _render_resumen_horario(contenido, archivo.name, user, firma)
+
+
 def render_fudo() -> None:
-    """Renderiza la importación, la vinculación y las ventas recientes."""
     user = st.session_state.get("user") or {}
     if user.get("rol") != ADMINISTRADOR:
         st.error("No tienes permisos para acceder a esta sección.")
         st.stop()
 
-    page_header(
-        "Ventas de FUDO",
-        "Importa las ventas exportadas desde FUDO y vincula sus productos.",
-    )
+    page_header("Gestión de ventas", "Administra los ingresos de FUDO y el detalle de productos vendidos.")
     render_flash()
-    st.markdown(
-        '<div class="ink-scope">Administración · importación de ventas</div>',
-        unsafe_allow_html=True,
-    )
-
-    tab_importar, tab_pendientes, tab_ventas = st.tabs(
-        ["Importar archivo", "Productos pendientes", "Historial de ventas"]
-    )
-    with tab_importar:
-        _render_importar(user)
-    with tab_pendientes:
-        _render_pendientes(user)
-    with tab_ventas:
-        tipo = st.radio("Tipo de reporte", ["Reporte horario", "Detalle por producto"], horizontal=True, key="hist_tipo")
-        if tipo == "Reporte horario":
+    st.markdown('<div class="ink-scope">Administración · gestión de ventas</div>', unsafe_allow_html=True)
+    seccion = st.session_state.get("gestion_ventas_seccion", "inicio")
+    if seccion != "inicio":
+        if st.button("Volver a Gestión de ventas", key="gestion_volver"):
+            st.session_state["gestion_ventas_seccion"] = "inicio"
+            st.rerun()
+    if seccion == "inicio":
+        c1, c2 = st.columns(2)
+        with c1:
+            with st.container(border=True):
+                st.subheader("Reporte de ventas FUDO")
+                st.write("Excel original exportado desde FUDO: ingresos, operaciones y ventas por hora.")
+                if st.button("Abrir reporte FUDO", key="gestion_abrir_horario", type="primary", width="stretch"):
+                    st.session_state["gestion_ventas_seccion"] = "horario"
+                    st.rerun()
+        with c2:
+            with st.container(border=True):
+                st.subheader("Ventas por producto")
+                st.write("Plantilla INKubiertos: productos, cantidades e ingresos para estimar rentabilidad.")
+                if st.button("Abrir ventas por producto", key="gestion_abrir_detalle", type="primary", width="stretch"):
+                    st.session_state["gestion_ventas_seccion"] = "detalle"
+                    st.rerun()
+        with st.container(border=True):
+            st.subheader("Conciliación de reportes")
+            st.write("Revisión de diferencias entre los ingresos horarios y el detalle de productos.")
+            st.caption("Pendiente de implementación. Por ahora los reportes se mantienen independientes.")
+    elif seccion == "horario":
+        st.subheader("Reporte de ventas FUDO")
+        importar, historial = st.tabs(["Importar reporte horario", "Historial horario"])
+        with importar:
+            _importar_horario(user)
+        with historial:
             _render_historial_horario()
-        else:
+    elif seccion == "detalle":
+        st.subheader("Ventas por producto")
+        importar, pendientes, historial = st.tabs(["Importar detalle", "Productos pendientes", "Historial detallado"])
+        with importar:
+            st.download_button("Descargar plantilla Excel", _plantilla_ventas(),
+                               "Plantilla_Ventas_INKubiertos.xlsx",
+                               "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                               key="gestion_plantilla")
+            st.caption("Completa una fila por producto vendido. Usa un identificador de venta y conserva los identificadores al reimportar. Total Venta es el monto de la línea, no el precio unitario. No ingreses costos.")
+            _render_importar(user)
+        with pendientes:
+            _render_pendientes(user)
+        with historial:
             _render_ventas(user)
-
-    st.markdown("")
     if st.button("Ir a Rentabilidad", key="fudo_ir_rentabilidad"):
         go("rentabilidad")
