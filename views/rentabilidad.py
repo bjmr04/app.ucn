@@ -477,6 +477,19 @@ def _jornadas_horarias(filas, desde=None, hasta=None):
     return jornadas
 
 
+def _tabla_resumen(filas):
+    if not filas:
+        return ""
+    columnas = list(filas[0])
+    numericas = set(columnas) - {"Jornada", "Artistas", "Estado"}
+    def celda(columna, valor, tag):
+        clase = ' class="is-num"' if columna in numericas else ""
+        return f"<{tag}{clase}>{escape(str(valor))}</{tag}>"
+    cabecera = "".join(celda(c, c, "th") for c in columnas)
+    cuerpo = "".join("<tr>" + "".join(celda(c, fila.get(c, "—"), "td") for c in columnas) + "</tr>" for fila in filas)
+    return '<div class="ink-table-wrap"><table class="ink-table"><thead><tr>' + cabecera + "</tr></thead><tbody>" + cuerpo + "</tbody></table></div>"
+
+
 def _artistas_por_jornada(eventos, jornadas, desde=None, hasta=None, conciliadas=None):
     """Compara ingresos observados; no atribuye utilidad sin detalle conciliado."""
     from datetime import date
@@ -515,17 +528,17 @@ def _artistas_por_jornada(eventos, jornadas, desde=None, hasta=None, conciliadas
         utilidad = conciliadas.get(fecha.isoformat())
         ganancia = utilidad - pago if utilidad is not None and pago is not None else None
         filas.append({
-            "Jornada": fecha.isoformat(),
+            "Jornada": fmt_fecha(fecha.isoformat()),
             "Artistas": " / ".join(str(e.get("nombre_artista") or "Sin artista") for e in grupo),
             "Ventas jornada": _clp(monto),
-            "Ventas vs. normal": _clp(monto - promedio) if monto is not None and promedio is not None else "—",
+            "Diferencia vs. promedio sin evento": _clp(monto - promedio) if monto is not None and promedio is not None else "—",
             "Pago artistas": _clp(pago),
             "Utilidad bruta conciliada": _clp(utilidad),
             "Resultado tras pago artistas": _clp(ganancia),
-            "Estado": "Calculado" if ganancia is not None else "Sin conciliación vigente" if utilidad is None else "Pago incompleto",
+            "Estado": "Sin ventas registradas" if monto is None else "Conciliado" if ganancia is not None else "Sin conciliación vigente" if utilidad is None else "Pago incompleto",
         })
     if filas:
-        st.dataframe(pd.DataFrame(filas), hide_index=True, width="stretch")
+        st.markdown(_tabla_resumen(filas), unsafe_allow_html=True)
     else:
         st.info("No hay eventos con fecha en el período.")
     st.info("Las ventas corresponden a la jornada completa, no a cada artista. No se reparten entre artistas. El resultado tras pago de artistas solo se calcula con conciliación vigente y pagos informados; no incluye otros gastos ni mide el efecto causal del artista. Los días sin registros no se consideran ventas cero; una jornada importada puede estar incompleta.")
@@ -561,9 +574,10 @@ def render_rentabilidad() -> None:
             value=hoy - timedelta(days=90),
             format="DD/MM/YYYY",
             key="rent_desde",
+            disabled=bool(st.session_state.get("rent_todo", False)),
         )
     with col_hasta:
-        hasta = st.date_input("Hasta", value=hoy, format="DD/MM/YYYY", key="rent_hasta")
+        hasta = st.date_input("Hasta", value=hoy, format="DD/MM/YYYY", key="rent_hasta", disabled=bool(st.session_state.get("rent_todo", False)))
     with col_todo:
         st.write("")
         todo = st.checkbox(
@@ -696,7 +710,7 @@ def render_rentabilidad() -> None:
                     {"label": "Cobertura de ingresos FUDO", "value": _pct(100 * ventas_c / sum(h.values())) if sum(h.values()) > 0 else "—", "tone": "muted"},
                 ])
                 if vigentes:
-                    st.dataframe(pd.DataFrame([{"Jornada": fmt_fecha(k), "Ingresos": _clp(h[k]), "Costo estimado": _clp(costos[k]), "Utilidad bruta": _clp(h[k]-costos[k]), "Margen": _pct(100*(h[k]-costos[k])/h[k]) if h[k]>0 else "—"} for k in vigentes]), hide_index=True, width="stretch")
+                    st.markdown(_tabla_resumen([{"Jornada": fmt_fecha(k), "Ingresos": _clp(h[k]), "Costo estimado": _clp(costos[k]), "Utilidad bruta": _clp(h[k]-costos[k]), "Margen": _pct(100*(h[k]-costos[k])/h[k]) if h[k]>0 else "—"} for k in vigentes]), unsafe_allow_html=True)
                 else:
                     st.info("No hay jornadas con conciliación vigente en el período.")
                 st.caption("Solo confirmaciones vigentes. Costos base actuales; no incluye pagos de artistas ni otros gastos. No representa utilidad contable.")
