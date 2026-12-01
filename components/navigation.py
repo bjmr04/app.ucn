@@ -61,7 +61,7 @@ def sidebar_navigation() -> None:
             <div class="ink-sidebar-brand">
                 <img class="ink-sidebar-logo" src="{LOGO_BLANCO}"
                      alt="INKubiertos · Tattoo &amp; food">
-                <div class="ink-sidebar-subtitle">Gestión de inventario</div>
+                <div class="ink-sidebar-subtitle">Inventario y ventas</div>
             </div>
             """,
             unsafe_allow_html=True,

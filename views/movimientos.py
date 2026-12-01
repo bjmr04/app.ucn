@@ -32,6 +32,7 @@ from ui.format import (
     fmt_fecha_larga,
 )
 from ui.layout import page_header, status_badge
+from ui.format import plural
 from views.importacion_inventario import render_importacion_inventario
 
 TONOS_TIPO = {
@@ -453,7 +454,7 @@ def _render_historial(
 
     st.markdown(
         '<div class="ink-table-meta">'
-        f"<span>{len(filas)} movimiento(s)</span>"
+        f"<span>{plural(len(filas), 'movimiento')}</span>"
         f"<span>{'Vista global · todas las áreas' if es_admin else 'Vista de tu área'}</span>"
         "</div>",
         unsafe_allow_html=True,

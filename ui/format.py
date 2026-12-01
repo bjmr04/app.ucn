@@ -77,6 +77,45 @@ def fmt_fecha_larga(value: Any = None) -> str:
     return f"{parsed.day} de {MESES_ES[parsed.month - 1]} de {parsed.year}"
 
 
+DIAS_CORTOS = ("Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom")
+
+
+def fmt_dia_semana(value: Any) -> str:
+    """Devuelve día de la semana y fecha corta, por ejemplo 'Lun 24/11'."""
+    parsed = _to_date(value)
+    if not parsed:
+        return "—"
+    return f"{DIAS_CORTOS[parsed.weekday()]} {parsed.strftime('%d/%m')}"
+
+
+def fmt_semana(value: Any) -> str:
+    """Rango de la semana (lunes a domingo) que contiene la fecha: 'Sem. 24/11–30/11'."""
+    parsed = _to_date(value)
+    if not parsed:
+        return "—"
+    inicio = date.fromordinal(parsed.toordinal() - parsed.weekday())
+    fin = date.fromordinal(inicio.toordinal() + 6)
+    return f"Sem. {inicio.strftime('%d/%m')}–{fin.strftime('%d/%m')}"
+
+
+def fmt_mes(value: Any) -> str:
+    """Mes y año, por ejemplo 'Nov 2026'."""
+    parsed = _to_date(value)
+    if not parsed:
+        return "—"
+    return f"{MESES_ES[parsed.month - 1][:3].capitalize()} {parsed.year}"
+
+
+def plural(cantidad: Any, singular: str, plural_: Optional[str] = None) -> str:
+    """'1 venta', '3 ventas'. Usa el separador de miles chileno."""
+    try:
+        numero = int(cantidad or 0)
+    except (TypeError, ValueError):
+        numero = 0
+    palabra = singular if numero == 1 else (plural_ or f"{singular}s")
+    return f"{fmt_numero(numero)} {palabra}"
+
+
 def fmt_numero(value: Any, decimales: int = 0) -> str:
     """Formatea un número con separador de miles chileno."""
     try:

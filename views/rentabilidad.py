@@ -5,15 +5,18 @@ margen solo cuando existe producto vinculado, cantidad informada y costo base
 válido. Las ventas sin costo se informan aparte y nunca se presentan como
 utilidad cero. No se calcula rentabilidad por área ni se inventan eventos.
 
-La rentabilidad por artista usa la fecha de presentación de cada evento
-(`fecha_evento`) y las ventas de FUDO de ese mismo día, comparadas con el
-promedio de los días sin evento.
+Orden de la pantalla:
+1. Ingresos del reporte horario FUDO (gráfico por día, semana o mes).
+2. Rentabilidad de jornadas conciliadas.
+3. Rentabilidad del detalle por producto.
+4. Jornadas con artistas, comparadas con jornadas sin evento.
 """
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import date, timedelta
+from decimal import Decimal
 from html import escape
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Set
 
 import pandas as pd
 import streamlit as st
@@ -25,9 +28,34 @@ from data.errors import ErrorDatos
 from data.permisos import ADMINISTRADOR
 from data.ventas import resumen_rentabilidad
 from ui.feedback import boton_reintentar, cargando, mostrar_error, mostrar_vacio
-from ui.format import fmt_cantidad, fmt_clp, fmt_fecha, fmt_fecha_larga, fmt_pct
-from ui.layout import metric_grid, page_header, status_badge
+from ui.format import (
+    DIAS_CORTOS,
+    MESES_ES,
+    fmt_cantidad,
+    fmt_clp,
+    fmt_dia_semana,
+    fmt_fecha,
+    fmt_fecha_larga,
+    fmt_mes,
+    fmt_pct,
+    fmt_semana,
+    plural,
+)
+from ui.graficos import grafico_barras
+from ui.layout import metric_grid, nota_metodologia, page_header, status_badge
 from ui.state import go
+
+ESCALAS = ("Días", "Semanas", "Meses")
+TITULO_ESCALA = {"Días": "por día", "Semanas": "por semana", "Meses": "por mes"}
+MODO_JORNADA = "Jornada comercial"
+MODO_CALENDARIO = "Fecha calendario"
+
+TONO_ESTADO_JORNADA = {
+    "Conciliado": "green",
+    "Pago incompleto": "amber",
+    "Sin conciliación vigente": "muted",
+    "Sin ventas registradas": "muted",
+}
 
 
 def _clp(valor: Any) -> str:
@@ -36,6 +64,9 @@ def _clp(valor: Any) -> str:
 
 def _pct(valor: Any) -> str:
     return fmt_pct(valor, 1) if valor is not None else "—"
+
+
+# --- Tablas -------------------------------------------------------------------
 
 
 def _tabla_agrupada(
@@ -124,34 +155,60 @@ def _tabla_eventos(filas: List[Dict[str, Any]]) -> str:
         '<div class="ink-table-wrap">'
         '<table class="ink-table">'
         "<thead><tr><th>Evento</th>"
-        "<th class='is-num'>Ventas</th>"
-        "<th class='is-num'>Monto</th>"
-        "<th class='is-num'>Identificadas</th>"
-        "<th class='is-num'>Pendientes</th></tr></thead>"
+        "<th class='is-num'>Registros</th>"
+        "<th class='is-num'>Ventas ($)</th>"
+        "<th class='is-num'>Con producto</th>"
+        "<th class='is-num'>Sin vincular</th></tr></thead>"
         f'<tbody>{"".join(cuerpo)}</tbody>'
         "</table>"
         "</div>"
     )
 
 
-def _grafico_barras(datos, etiqueta, valor, horizontal=False):
-    import altair as alt
-    categoria = alt.X(etiqueta, type="nominal", sort=None, axis=alt.Axis(labelAngle=0, labelLimit=220), title=None)
-    medida = alt.Y(valor, type="quantitative", scale=alt.Scale(zero=True), title=None)
-    if horizontal:
-        categoria = alt.Y(etiqueta, type="nominal", sort=None, title=None)
-        medida = alt.X(valor, type="quantitative", scale=alt.Scale(zero=True), title=None)
-    grafico = alt.Chart(datos).mark_bar(color="#850021").encode(
-        x=medida if horizontal else categoria,
-        y=categoria if horizontal else medida,
-        tooltip=[alt.Tooltip(etiqueta, type="nominal"), alt.Tooltip(valor, type="quantitative", format=",.0f")],
-    ).properties(height=300)
-    st.altair_chart(grafico, use_container_width=True)
+def _tabla_resumen(
+    filas: List[Dict[str, Any]],
+    *,
+    texto: Iterable[str] = ("Jornada", "Artistas"),
+    estados: Optional[Dict[str, str]] = None,
+) -> str:
+    """Tabla simple a partir de filas ya formateadas.
+
+    Las columnas en `texto` se alinean a la izquierda, la columna "Estado" se
+    muestra como etiqueta de color y el resto se alinea como número.
+    """
+    if not filas:
+        return ""
+    columnas = list(filas[0])
+    texto_set: Set[str] = set(texto) | {"Estado"}
+
+    def celda(columna: str, valor: Any, tag: str) -> str:
+        clase = ' class="is-num"' if columna not in texto_set else ""
+        if tag == "td" and columna == "Estado":
+            contenido = status_badge(valor, (estados or {}).get(str(valor), "muted"))
+        else:
+            contenido = escape(str(valor))
+        return f"<{tag}{clase}>{contenido}</{tag}>"
+
+    cabecera = "".join(celda(c, c, "th") for c in columnas)
+    cuerpo = "".join(
+        "<tr>" + "".join(celda(c, fila.get(c, "—"), "td") for c in columnas) + "</tr>"
+        for fila in filas
+    )
+    return (
+        '<div class="ink-table-wrap"><table class="ink-table"><thead><tr>'
+        + cabecera
+        + "</tr></thead><tbody>"
+        + cuerpo
+        + "</tbody></table></div>"
+    )
+
+
+# --- Gráficos del detalle por producto ------------------------------------------
 
 
 def _graficos(resumen: Dict[str, Any]) -> None:
     categorias = resumen.get("por_categoria") or []
-    ventas_por_nombre = {}
+    ventas_por_nombre: Dict[str, float] = {}
     for filas, campo in (
         (resumen.get("por_producto") or [], "ventas"),
         (resumen.get("sin_costo") or [], "monto"),
@@ -166,14 +223,13 @@ def _graficos(resumen: Dict[str, Any]) -> None:
 
     if not categorias and not productos:
         mostrar_vacio(
-            "Aún no hay ventas identificadas para "
-            "graficar. Vincula los productos para ver sus ventas."
+            "Aún no hay ventas identificadas para graficar. "
+            "Vincula los productos para ver sus ventas."
         )
         return
 
     col_categoria, col_producto = st.columns(2)
     with col_categoria:
-        st.markdown("**Utilidad estimada por categoría**")
         if categorias:
             datos = pd.DataFrame(
                 [
@@ -184,264 +240,38 @@ def _graficos(resumen: Dict[str, Any]) -> None:
                     for fila in categorias
                 ]
             )
-            _grafico_barras(datos, "Categoría", "Utilidad estimada")
+            grafico_barras(
+                datos,
+                "Categoría",
+                "Utilidad estimada",
+                titulo="Utilidad estimada por categoría",
+                subtitulo="Solo ventas con costo válido",
+                eje_valor="Utilidad (CLP)",
+            )
         else:
             st.caption("Sin ventas con costo para agrupar por categoría.")
 
     with col_producto:
-        st.markdown("**Ventas por producto vinculado**")
         if productos:
-            top = sorted(
-                productos,
-                key=lambda fila: float(fila.get("ventas") or 0),
-                reverse=True,
-            )[:10]
+            top = sorted(productos, key=lambda fila: fila["ventas"], reverse=True)[:10]
             datos = pd.DataFrame(
-                [
-                    {
-                        "Producto": str(fila.get("producto") or "Sin nombre"),
-                        "Ventas": float(fila.get("ventas") or 0),
-                    }
-                    for fila in top
-                ]
+                [{"Producto": fila["producto"], "Ventas": fila["ventas"]} for fila in top]
             )
-            _grafico_barras(datos, "Producto", "Ventas", horizontal=True)
-            st.caption("Hasta 10 productos vinculados con mayores ventas informadas, con o sin costo válido.")
+            grafico_barras(
+                datos,
+                "Producto",
+                "Ventas",
+                titulo="Productos más vendidos",
+                subtitulo="Top 10 por monto vendido, con o sin costo",
+                eje_valor="Ventas (CLP)",
+                horizontal=True,
+                altura=300,
+            )
         else:
             st.caption("Sin ventas vinculadas para agrupar por producto.")
 
 
-ESTADOS_VISITA = {
-    "calculado": ("Calculado", "green"),
-    "sin_ventas": ("Sin ventas importadas", "amber"),
-    "programado": ("Programado", "muted"),
-}
-
-
-def _clp_signo(valor: Any) -> str:
-    """Monto con color: verde si gana, rojo si pierde."""
-    if valor is None:
-        return "—"
-    clase = "is-pos" if valor > 0 else "is-neg" if valor < 0 else ""
-    signo = "+" if valor > 0 else ""
-    return f'<span class="ink-delta {clase}">{escape(signo + fmt_clp(valor))}</span>'
-
-
-def _tabla_visitas(visitas: List[Dict[str, Any]]) -> str:
-    cuerpo = []
-    for fila in visitas:
-        etiqueta, tono = ESTADOS_VISITA.get(fila.get("estado"), ("—", "muted"))
-        notas = []
-        if (fila.get("comparte_dia") or 1) > 1:
-            notas.append(f"Día compartido con {fila['comparte_dia'] - 1} evento(s) más")
-        if fila.get("parcial"):
-            notas.append(
-                f"{_clp(fila.get('monto_sin_costo'))} sin costo"
-            )
-        nota_html = (
-            f'<div class="ink-muted">{escape(" · ".join(notas))}</div>' if notas else ""
-        )
-        cuerpo.append(
-            "<tr>"
-            f'<td class="is-date">{escape(fmt_fecha(fila.get("fecha")))}</td>'
-            f'<td><span class="ink-product-name">{escape(str(fila.get("artista")))}</span>'
-            f'<div class="ink-muted">{escape(str(fila.get("evento")))}</div>'
-            f"{status_badge(etiqueta, tono)}{nota_html}</td>"
-            f'<td class="is-num">{escape(_clp(fila.get("ventas")))}</td>'
-            f'<td class="is-num">{escape(_clp(fila.get("utilidad_bruta")))}</td>'
-            f'<td class="is-num">{escape(_clp(fila.get("costo_artista")))}</td>'
-            f'<td class="is-num">{_clp_signo(fila.get("ganancia_dia"))}</td>'
-            f'<td class="is-num">{_clp_signo(fila.get("aporte_ventas"))}</td>'
-            f'<td class="is-num">{_clp_signo(fila.get("ganancia_vs_normal"))}</td>'
-            "</tr>"
-        )
-    return (
-        '<div class="ink-table-wrap">'
-        '<table class="ink-table">'
-        "<thead><tr><th>Fecha</th><th>Artista · evento</th>"
-        "<th class='is-num'>Ventas</th>"
-        "<th class='is-num'>Utilidad</th>"
-        "<th class='is-num'>Pago artista</th>"
-        "<th class='is-num'>Ganancia</th>"
-        "<th class='is-num'>Ventas vs. normal</th>"
-        "<th class='is-num'>Ganancia vs. normal</th>"
-        "</tr></thead>"
-        f'<tbody>{"".join(cuerpo)}</tbody>'
-        "</table>"
-        "</div>"
-    )
-
-
-def _tabla_por_artista(artistas: List[Dict[str, Any]]) -> str:
-    cuerpo = []
-    for fila in artistas:
-        visitas = int(fila.get("visitas") or 0)
-        calculadas = int(fila.get("visitas_calculadas") or 0)
-        detalle_visitas = (
-            f"{calculadas} de {visitas}" if calculadas != visitas else str(visitas)
-        )
-        cuerpo.append(
-            "<tr>"
-            f'<td><span class="ink-product-name">{escape(str(fila.get("artista")))}</span>'
-            + (
-                f'<div class="ink-muted">{escape(fmt_fecha(fila.get("ultima_fecha")))}</div>'
-                if fila.get("ultima_fecha")
-                else ""
-            )
-            + "</td>"
-            + "<td>"
-            + (
-                status_badge("Parcial", "amber")
-                if fila.get("parcial")
-                else status_badge("Completa", "green")
-                if fila.get("visitas_calculadas")
-                else status_badge("Sin datos", "muted")
-            )
-            + "</td>"
-            f'<td class="is-num">{escape(detalle_visitas)}</td>'
-            f'<td class="is-num">{escape(_clp(fila.get("ventas")))}</td>'
-            f'<td class="is-num">{_clp_signo(fila.get("aporte_ventas"))}</td>'
-            f'<td class="is-num">{escape(_clp(fila.get("costo_artista")))}</td>'
-            f'<td class="is-num">{_clp_signo(fila.get("ganancia_dia"))}</td>'
-            f'<td class="is-num">{_clp_signo(fila.get("ganancia_vs_normal"))}</td>'
-            "</tr>"
-        )
-    return (
-        '<div class="ink-table-wrap">'
-        '<table class="ink-table">'
-        "<thead><tr><th>Artista</th>"
-        "<th title='Parcial: algunas ventas del día no tienen costo estimable'>Datos</th>"
-        "<th class='is-num'>Visitas</th>"
-        "<th class='is-num'>Ventas</th>"
-        "<th class='is-num'>Ventas vs. normal</th>"
-        "<th class='is-num'>Pago artista</th>"
-        "<th class='is-num'>Ganancia</th>"
-        "<th class='is-num'>Ganancia vs. normal</th>"
-        "</tr></thead>"
-        f'<tbody>{"".join(cuerpo)}</tbody>'
-        "</table>"
-        "</div>"
-    )
-
-
-def _seccion_artistas(datos: Optional[Dict[str, Any]], filtro_evento: bool) -> None:
-    """Rentabilidad de cada visita de artista según las ventas de ese día."""
-    st.markdown("### Rentabilidad por artista")
-
-    if filtro_evento or datos is None:
-        st.info(
-            "La rentabilidad por artista se calcula con todas las ventas del "
-            "período. Selecciona «Todos los eventos» para verla."
-        )
-        return
-
-    if not datos.get("columna_disponible"):
-        st.warning(
-            "Falta la fecha de presentación en los eventos. Ejecuta la migración "
-            "`db/migrations/006_add_fecha_evento.sql` en Supabase y luego registra "
-            "la fecha de cada evento en «Artistas y eventos»."
-        )
-        return
-
-    sin_fecha = int(datos.get("eventos_sin_fecha") or 0)
-    if sin_fecha:
-        st.caption(
-            f"{sin_fecha} evento(s) no tienen fecha de presentación y no se "
-            "incluyen. Complétala en «Artistas y eventos»."
-        )
-
-    visitas = datos.get("visitas") or []
-    if not visitas:
-        mostrar_vacio(
-            "No hay presentaciones de artistas en el período seleccionado. "
-            "Registra la fecha de cada evento en «Artistas y eventos»."
-        )
-        if st.button("Ir a Artistas y eventos", key="rent_ir_eventos"):
-            go("eventos")
-        return
-
-    dias_normales = int(datos.get("dias_normales") or 0)
-    metric_grid(
-        [
-            {
-                "label": "Presentaciones calculadas",
-                "value": fmt_cantidad(datos.get("visitas_calculadas")),
-                "hint": f"De {len(visitas)} en el período, con ventas importadas ese día.",
-                "tone": "wine",
-            },
-            {
-                "label": "Ganancia del día",
-                "value": _clp(datos.get("ganancia_dia_total")),
-                "hint": "Utilidad estimada de esos días menos el costo de los artistas.",
-                "tone": "green",
-            },
-            {
-                "label": "Ganancia vs. día normal",
-                "value": _clp(datos.get("ganancia_vs_normal_total")),
-                "hint": "Lo que los artistas dejaron por sobre un día sin evento.",
-                "tone": "default",
-            },
-            {
-                "label": "Ventas de un día normal",
-                "value": _clp(datos.get("promedio_ventas_dia_normal")),
-                "hint": (
-                    f"Promedio de {dias_normales} día(s) sin evento del período."
-                    if dias_normales
-                    else "No hay días sin evento para comparar."
-                ),
-                "tone": "muted",
-            },
-        ]
-    )
-
-    st.markdown(
-        '<div class="ink-data-note">'
-        "<b>Ganancia del día</b> = utilidad estimada de las ventas de FUDO de esa "
-        "fecha − costo del artista. <b>Ganancia vs. día normal</b> = (utilidad "
-        "del día − utilidad promedio de los días sin evento) − costo del artista: "
-        "es lo que el artista aporta por sobre un día corriente. La utilidad usa "
-        "el costo base actual y solo las ventas con producto vinculado; si un día "
-        "tiene muchas ventas sin vincular, la utilidad queda subestimada. Las "
-        "ventas después de medianoche se registran con la fecha siguiente."
-        "</div>",
-        unsafe_allow_html=True,
-    )
-
-    por_artista = datos.get("por_artista") or []
-    graficables = [fila for fila in por_artista if fila.get("ganancia_dia") is not None]
-    if graficables:
-        st.markdown("**Ganancia del día por artista**")
-        grafico = pd.DataFrame(
-            [
-                {
-                    "Artista": str(fila.get("artista")),
-                    "Ganancia del día": float(fila.get("ganancia_dia") or 0),
-                }
-                for fila in graficables
-            ]
-        )
-        st.bar_chart(
-            grafico.set_index("Artista"),
-            horizontal=True,
-            color="#800020",
-            height=max(160, 56 * len(graficables) + 60),
-            width="stretch",
-        )
-
-    with st.expander("Resumen por artista", expanded=True):
-        st.markdown(_tabla_por_artista(por_artista), unsafe_allow_html=True)
-        st.caption(
-            "«Pago artista» = costo del artista. «Ganancia» = ganancia del día. "
-            "«vs. normal» = diferencia frente al promedio de un día sin evento."
-        )
-        if any(fila.get("parcial") for fila in por_artista):
-            st.caption(
-                "«Parcial»: parte de las ventas de ese día no tiene producto "
-                "vinculado o costo base, así que su utilidad no se pudo estimar "
-                "y la ganancia aparece menor. Vincúlalas en «Ventas de FUDO»."
-            )
-    with st.expander(f"Detalle por presentación ({len(visitas)})", expanded=False):
-        st.markdown(_tabla_visitas(visitas), unsafe_allow_html=True)
+# --- Reporte horario FUDO -------------------------------------------------------
 
 
 def _ventas_horarias(desde, hasta):
@@ -470,9 +300,6 @@ def _ventas_horarias(desde, hasta):
 
 def _jornadas_horarias(filas, desde=None, hasta=None):
     """Agrupa horas FUDO por jornada comercial, sin alterar la fecha original."""
-    from datetime import date
-    from decimal import Decimal
-
     jornadas = {}
     for fila in filas:
         fecha = date.fromisoformat(str(fila["fecha_venta"])[:10])
@@ -484,26 +311,230 @@ def _jornadas_horarias(filas, desde=None, hasta=None):
     return jornadas
 
 
-def _tabla_resumen(filas):
-    if not filas:
-        return ""
-    columnas = list(filas[0])
-    numericas = set(columnas) - {"Jornada", "Artistas", "Estado"}
-    def celda(columna, valor, tag):
-        clase = ' class="is-num"' if columna in numericas else ""
-        return f"<{tag}{clase}>{escape(str(valor))}</{tag}>"
-    cabecera = "".join(celda(c, c, "th") for c in columnas)
-    cuerpo = "".join("<tr>" + "".join(celda(c, fila.get(c, "—"), "td") for c in columnas) + "</tr>" for fila in filas)
-    return '<div class="ink-table-wrap"><table class="ink-table"><thead><tr>' + cabecera + "</tr></thead><tbody>" + cuerpo + "</tbody></table></div>"
+def _agrupar_ingresos(ingresos_por_dia: Dict[Any, Any], escala: str) -> pd.DataFrame:
+    """Agrupa ingresos diarios en días, semanas (lunes a domingo) o meses.
+
+    Devuelve un DataFrame ordenado cronológicamente con las columnas
+    Periodo (etiqueta del eje), Detalle (texto del tooltip), Inicio, Ingresos y
+    Días con datos. Solo aparecen períodos con al menos un día importado.
+    """
+    grupos: Dict[date, Dict[str, Any]] = {}
+    for clave, monto in ingresos_por_dia.items():
+        dia = clave if isinstance(clave, date) else date.fromisoformat(str(clave)[:10])
+        if escala == "Semanas":
+            inicio = dia - timedelta(days=dia.weekday())
+        elif escala == "Meses":
+            inicio = dia.replace(day=1)
+        else:
+            inicio = dia
+        grupo = grupos.setdefault(inicio, {"Ingresos": 0.0, "Dias": 0})
+        grupo["Ingresos"] += float(monto or 0)
+        grupo["Dias"] += 1
+
+    filas = []
+    for inicio in sorted(grupos):
+        if escala == "Semanas":
+            periodo = fmt_semana(inicio)
+            detalle = f"{fmt_fecha(inicio)} al {fmt_fecha(inicio + timedelta(days=6))}"
+        elif escala == "Meses":
+            periodo = fmt_mes(inicio)
+            detalle = f"{MESES_ES[inicio.month - 1].capitalize()} {inicio.year}"
+        else:
+            periodo = fmt_dia_semana(inicio)
+            detalle = fmt_fecha(inicio)
+        filas.append(
+            {
+                "Periodo": periodo,
+                "Detalle": detalle,
+                "Inicio": inicio,
+                "Ingresos": grupos[inicio]["Ingresos"],
+                "Dias": grupos[inicio]["Dias"],
+            }
+        )
+    return pd.DataFrame(
+        filas, columns=["Periodo", "Detalle", "Inicio", "Ingresos", "Dias"]
+    )
+
+
+def _filas_por_jornada(filas_jornada, desde, hasta, todo):
+    """Reasigna las horas 00–05 a la jornada del día anterior."""
+    resultado = []
+    for fila in filas_jornada:
+        fecha = date.fromisoformat(str(fila["fecha_venta"])[:10])
+        if int(fila["hora"]) < 6:
+            fecha -= timedelta(days=1)
+        if not todo and not (desde <= fecha <= hasta):
+            continue
+        resultado.append(dict(fila, fecha_venta=fecha.isoformat()))
+    return resultado
+
+
+def _fecha_con_dia(valor: Any) -> str:
+    """'Lun 24/11/2026': fecha completa con el día de la semana."""
+    dia = valor if isinstance(valor, date) else date.fromisoformat(str(valor)[:10])
+    return f"{DIAS_CORTOS[dia.weekday()]} {fmt_fecha(dia)}"
+
+
+def _texto_periodo(desde, hasta, todo) -> str:
+    return "Todo el período importado" if todo else f"Del {fmt_fecha(desde)} al {fmt_fecha(hasta)}"
+
+
+def _seccion_ingresos(horarios, filas_jornada, desde, hasta, todo):
+    """Ingresos del reporte horario con gráfico por día, semana o mes.
+
+    Devuelve (filas usadas, ingresos totales).
+    """
+    st.markdown("### Ingresos del reporte horario FUDO")
+    col_modo, col_escala = st.columns([1, 1])
+    with col_modo:
+        modo = st.radio(
+            "Contar cada día como",
+            [MODO_JORNADA, MODO_CALENDARIO],
+            horizontal=True,
+            key="rentabilidad_modo_horario",
+            help=(
+                "Jornada comercial: de 06:00 a 05:59 del día siguiente (las ventas "
+                "de madrugada cuentan para la noche anterior). Fecha calendario: "
+                "la fecha original del reporte FUDO."
+            ),
+        )
+    with col_escala:
+        escala = st.segmented_control(
+            "Ver ingresos por",
+            ESCALAS,
+            default="Días",
+            key="rent_escala_ingresos",
+        ) or "Días"
+
+    if modo == MODO_JORNADA:
+        horarios = _filas_por_jornada(filas_jornada, desde, hasta, todo)
+
+    if not horarios:
+        st.info("No hay ingresos horarios para el rango seleccionado.")
+        return horarios, None
+
+    ingresos = sum((Decimal(str(f["total_venta"])) for f in horarios), Decimal(0))
+    operaciones = sum(int(f["cantidad_operaciones"]) for f in horarios)
+    diario = pd.DataFrame(horarios)
+    diario["total_venta"] = pd.to_numeric(diario["total_venta"])
+    serie = diario.groupby("fecha_venta")["total_venta"].sum()
+    dias = len(serie)
+    unidad = "jornada" if modo == MODO_JORNADA else "día"
+
+    metric_grid([
+        {"label": "Ingresos del período", "value": _clp(ingresos),
+         "hint": _texto_periodo(desde, hasta, todo), "tone": "wine"},
+        {"label": "Operaciones de venta", "value": fmt_cantidad(operaciones),
+         "hint": "Boletas o tickets, no unidades vendidas.", "tone": "default"},
+        {"label": "Ticket promedio", "value": _clp(ingresos / operaciones) if operaciones else "—",
+         "hint": "Ingresos ÷ operaciones.", "tone": "muted"},
+        {"label": f"Promedio por {unidad}", "value": _clp(ingresos / dias) if dias else "—",
+         "hint": f"{plural(dias, unidad)} con datos.",
+         "tone": "green"},
+    ])
+
+    agrupado = _agrupar_ingresos(serie.to_dict(), escala)
+    agrupado["Días con datos"] = agrupado["Dias"].map(lambda n: plural(n, unidad))
+    titulo = f"Ingresos {TITULO_ESCALA[escala]}"
+    subtitulo = f"{modo} · {_texto_periodo(desde, hasta, todo)}"
+    tooltip = [("Detalle", "Período")]
+    if escala != "Días":
+        tooltip.append(("Días con datos", "Con datos"))
+    grafico_barras(
+        agrupado,
+        "Periodo",
+        "Ingresos",
+        titulo=titulo,
+        subtitulo=subtitulo,
+        eje_valor="Ingresos (CLP)",
+        tooltip_extra=tooltip,
+    )
+    if escala != "Días":
+        st.caption(
+            "Las semanas van de lunes a domingo. Si el rango corta una semana o "
+            "un mes a la mitad, esa barra suma solo los días incluidos."
+        )
+
+    nota_metodologia([
+        "Fuente: reporte de ventas por hora importado desde FUDO.",
+        "Estos ingresos no se suman al detalle por producto: ambos reportes "
+        "pueden contener las mismas ventas.",
+        "El reporte horario no trae productos, por eso no permite calcular "
+        "costos ni utilidad.",
+        "Los días sin archivo importado no aparecen en el gráfico; no se "
+        "consideran ventas cero.",
+    ])
+    return horarios, ingresos
+
+
+def _seccion_conciliadas(desde, hasta, todo):
+    """Rentabilidad de las jornadas cuyo detalle cuadra con el reporte horario."""
+    st.markdown("### Rentabilidad de jornadas conciliadas")
+    try:
+        from services.conciliacion import consultar_conciliacion
+
+        _, h, d, pendientes_c, sin_costo_c, costos, firmas, confirmaciones = consultar_conciliacion(
+            None if todo else desde, None if todo else hasta
+        )
+    except Exception:
+        st.warning("No se pudo verificar la vigencia de las conciliaciones. Rentabilidad conciliada no disponible.")
+        return {}
+
+    vigentes = [
+        k for k in sorted(h.keys() & d.keys())
+        if h[k] == d[k] and not pendientes_c[k] and not sin_costo_c[k]
+        and confirmaciones.get(k) == firmas[k]
+    ]
+    conciliadas = {k: h[k] - costos[k] for k in vigentes}
+    ventas_c = sum(h[k] for k in vigentes)
+    costo_c = sum(costos[k] for k in vigentes)
+    utilidad_c = ventas_c - costo_c
+    total_h = sum(h.values())
+
+    metric_grid([
+        {"label": "Jornadas conciliadas", "value": f"{len(vigentes)} de {len(h)}",
+         "hint": f"Cubren {_pct(100 * ventas_c / total_h)} de los ingresos." if total_h > 0 else None,
+         "tone": "default"},
+        {"label": "Ingresos conciliados", "value": _clp(ventas_c) if vigentes else "—", "tone": "wine"},
+        {"label": "Utilidad bruta", "value": _clp(utilidad_c) if vigentes else "—",
+         "hint": f"Costo estimado: {_clp(costo_c)}" if vigentes else None, "tone": "green"},
+        {"label": "Margen", "value": _pct(100 * utilidad_c / ventas_c) if ventas_c > 0 else "—", "tone": "muted"},
+    ])
+    if vigentes:
+        with st.expander(f"Detalle por jornada ({len(vigentes)})", expanded=False):
+            st.markdown(
+                _tabla_resumen([
+                    {
+                        "Jornada": _fecha_con_dia(k),
+                        "Ingresos": _clp(h[k]),
+                        "Costo estimado": _clp(costos[k]),
+                        "Utilidad bruta": _clp(h[k] - costos[k]),
+                        "Margen": _pct(100 * (h[k] - costos[k]) / h[k]) if h[k] > 0 else "—",
+                    }
+                    for k in vigentes
+                ]),
+                unsafe_allow_html=True,
+            )
+    else:
+        st.info(
+            "Aún no hay jornadas conciliadas en el período. Confírmalas en "
+            "«Gestión de ventas» → Conciliación."
+        )
+    nota_metodologia([
+        "Una jornada está conciliada cuando el detalle por producto suma lo "
+        "mismo que el reporte horario y la confirmación sigue vigente.",
+        "Siempre se usa la jornada comercial (06:00 a 05:59).",
+        "El costo usa el costo base actual de cada producto. No incluye pagos "
+        "de artistas ni otros gastos, y no es utilidad contable.",
+    ])
+    return conciliadas
 
 
 def _artistas_por_jornada(eventos, jornadas, desde=None, hasta=None, conciliadas=None):
     """Compara ingresos observados; no atribuye utilidad sin detalle conciliado."""
-    from datetime import date
-
     conciliadas = conciliadas or {}
     fechas_evento = set()
-    visitas = {}
+    visitas: Dict[date, List[Dict[str, Any]]] = {}
     sin_fecha = 0
     for evento in eventos:
         if not evento.get("fecha_evento"):
@@ -516,39 +547,165 @@ def _artistas_por_jornada(eventos, jornadas, desde=None, hasta=None, conciliadas
         visitas.setdefault(fecha, []).append(evento)
     normales = [monto for fecha, monto in jornadas.items() if fecha not in fechas_evento]
     promedio = sum(normales) / len(normales) if normales else None
-    st.markdown("### Rentabilidad por artista")
-    st.caption("Jornada comercial: 06:00 a 05:59 del día siguiente. Solo jornadas con registros horarios importados.")
+
+    st.markdown("### Jornadas con artistas")
     if sin_fecha:
-        st.warning(f"{sin_fecha} evento(s) sin fecha: podrían afectar la clasificación de jornadas sin evento.")
+        st.warning(
+            f"{plural(sin_fecha, 'evento')} sin fecha de presentación. Complétala "
+            "en «Artistas y eventos» para clasificar bien las jornadas."
+        )
     metric_grid([
-        {"label": "Ventas de una jornada sin evento registrado", "value": _clp(promedio),
-         "hint": f"Promedio de {len(normales)} jornada(s) con datos.", "tone": "muted"},
-        {"label": "Jornadas con evento y ventas", "value": fmt_cantidad(sum(f in jornadas for f in visitas)),
-         "hint": "No equivale a ganancia por artista.", "tone": "wine"},
+        {"label": "Jornadas con artista y ventas", "value": fmt_cantidad(sum(f in jornadas for f in visitas)),
+         "hint": f"De {plural(len(visitas), 'jornada')} con evento en el período.", "tone": "wine"},
+        {"label": "Ventas de una jornada sin evento", "value": _clp(promedio),
+         "hint": f"Promedio de {plural(len(normales), 'jornada')} con datos.", "tone": "muted"},
     ])
     filas = []
     for fecha, grupo in sorted(visitas.items(), reverse=True):
         monto = jornadas.get(fecha)
         pagos = [e.get("costo_artista") for e in grupo]
-        from decimal import Decimal
         pago = sum(Decimal(str(p)) for p in pagos) if all(p is not None for p in pagos) else None
         utilidad = conciliadas.get(fecha.isoformat())
         ganancia = utilidad - pago if utilidad is not None and pago is not None else None
+        if monto is None:
+            estado = "Sin ventas registradas"
+        elif ganancia is not None:
+            estado = "Conciliado"
+        elif utilidad is None:
+            estado = "Sin conciliación vigente"
+        else:
+            estado = "Pago incompleto"
         filas.append({
-            "Jornada": fmt_fecha(fecha.isoformat()),
+            "Jornada": _fecha_con_dia(fecha),
             "Artistas": " / ".join(str(e.get("nombre_artista") or "Sin artista") for e in grupo),
-            "Ventas jornada": _clp(monto),
-            "Diferencia vs. promedio sin evento": _clp(monto - promedio) if monto is not None and promedio is not None else "—",
+            "Ventas": _clp(monto),
+            "vs. jornada sin evento": _clp(monto - promedio) if monto is not None and promedio is not None else "—",
             "Pago artistas": _clp(pago),
-            "Utilidad bruta conciliada": _clp(utilidad),
-            "Resultado tras pago artistas": _clp(ganancia),
-            "Estado": "Sin ventas registradas" if monto is None else "Conciliado" if ganancia is not None else "Sin conciliación vigente" if utilidad is None else "Pago incompleto",
+            "Utilidad bruta": _clp(utilidad),
+            "Resultado": _clp(ganancia),
+            "Estado": estado,
         })
     if filas:
-        st.markdown(_tabla_resumen(filas), unsafe_allow_html=True)
+        st.markdown(_tabla_resumen(filas, estados=TONO_ESTADO_JORNADA), unsafe_allow_html=True)
     else:
         st.info("No hay eventos con fecha en el período.")
-    st.info("Las ventas corresponden a la jornada completa, no a cada artista. No se reparten entre artistas. El resultado tras pago de artistas solo se calcula con conciliación vigente y pagos informados; no incluye otros gastos ni mide el efecto causal del artista. Los días sin registros no se consideran ventas cero; una jornada importada puede estar incompleta.")
+    nota_metodologia([
+        "Las ventas son de la jornada completa (06:00 a 05:59), no de cada "
+        "artista, y no se reparten entre artistas.",
+        "«vs. jornada sin evento» compara con el promedio de las jornadas sin "
+        "evento registrado del período.",
+        "«Resultado» = utilidad bruta conciliada − pago de artistas. Solo se "
+        "calcula con conciliación vigente y pagos informados; no incluye otros "
+        "gastos ni mide el efecto causal del artista.",
+        "Los días sin archivo importado no se consideran ventas cero; una "
+        "jornada importada puede estar incompleta.",
+    ])
+
+
+# --- Detalle por producto -------------------------------------------------------
+
+
+def _seccion_detalle(resumen, hoy, comparar_con_ingresos):
+    """Rentabilidad estimada del detalle de ventas por producto."""
+    st.markdown("### Rentabilidad del detalle por producto")
+
+    total_detalle = resumen.get("ventas_totales")
+    monto_costeado = resumen.get("monto_con_costo")
+    registros = int(resumen.get("total_registros") or 0)
+    costeados = int(resumen.get("ventas_con_costo") or 0)
+    registros_sin_total = int(resumen.get("registros_sin_total") or 0)
+    registros_sin_cantidad = int(resumen.get("registros_sin_cantidad") or 0)
+    pendientes = int(resumen.get("ventas_pendientes") or 0)
+    sin_costo = int(resumen.get("ventas_identificadas_sin_costo") or 0)
+    cobertura = (
+        100 * (monto_costeado or 0) / total_detalle
+        if total_detalle is not None and total_detalle > 0
+        and not registros_sin_total
+        and not resumen.get("truncado")
+        and 0 <= (monto_costeado or 0) <= total_detalle
+        else None
+    )
+
+    hint_ventas = "Todas las ventas del detalle, con o sin producto vinculado."
+    if registros_sin_total:
+        hint_ventas += f" {plural(registros_sin_total, 'registro')} sin total."
+
+    metric_grid([
+        {"label": "Ventas del detalle", "value": _clp(total_detalle), "hint": hint_ventas, "tone": "wine"},
+        {"label": "Costo estimado", "value": _clp(resumen.get("costo_estimado")),
+         "hint": "Con el costo base actual de cada producto.", "tone": "muted"},
+        {"label": "Utilidad bruta estimada", "value": _clp(resumen.get("utilidad_estimada")),
+         "hint": "Solo ventas con producto, cantidad y costo.", "tone": "green"},
+        {"label": "Margen estimado", "value": _pct(resumen.get("margen_estimado")),
+         "hint": "Sobre las ventas que tienen costo.", "tone": "default"},
+    ])
+
+    with st.expander("Cobertura de costos del detalle", expanded=costeados < registros):
+        hint_cantidad = "Unidades informadas en el archivo."
+        if registros_sin_cantidad:
+            hint_cantidad += f" {plural(registros_sin_cantidad, 'registro')} sin cantidad."
+        metric_grid([
+            {"label": "Ventas con costo", "value": _clp(monto_costeado),
+             "hint": f"{costeados} de {plural(registros, 'registro')}.", "tone": "green"},
+            {"label": "Cobertura del detalle", "value": _pct(cobertura),
+             "hint": "Parte del monto del detalle que tiene costo.", "tone": "muted"},
+            {"label": "Cantidad vendida",
+             "value": fmt_cantidad(resumen.get("cantidad_total")) if resumen.get("cantidad_total") is not None else "—",
+             "hint": hint_cantidad, "tone": "default"},
+            {"label": "Pendientes de vincular", "value": fmt_cantidad(pendientes),
+             "hint": f"{_clp(resumen.get('monto_pendiente'))} sin producto asignado." if pendientes else "Todo vinculado.",
+             "tone": "amber" if pendientes else "muted"},
+        ])
+
+    if costeados < registros or resumen.get("truncado"):
+        st.warning(
+            "Cobertura parcial: la utilidad y el margen consideran solo las ventas "
+            "con costo estimable."
+            + (f" {plural(pendientes, 'venta')} sin vincular." if pendientes else "")
+            + (f" {plural(sin_costo, 'venta')} con producto pero sin costo." if sin_costo else "")
+        )
+    if resumen.get("truncado"):
+        st.warning(
+            "Se analizaron las primeras 10.000 ventas del período. Acota las "
+            "fechas para un cálculo completo."
+        )
+
+    _graficos(resumen)
+
+    categorias = resumen.get("por_categoria") or []
+    productos = resumen.get("por_producto") or []
+    if categorias or productos:
+        with st.expander("Detalle por categoría", expanded=False):
+            if categorias:
+                st.markdown(_tabla_agrupada(categorias, etiqueta="Categoría"), unsafe_allow_html=True)
+            else:
+                st.caption("Sin categorías con costo válido.")
+        with st.expander("Detalle por producto", expanded=False):
+            if productos:
+                st.markdown(_tabla_agrupada(productos, etiqueta="Producto"), unsafe_allow_html=True)
+            else:
+                st.caption("Sin productos con costo válido.")
+
+    detalle_sin_costo = resumen.get("sin_costo") or []
+    if detalle_sin_costo:
+        with st.expander(f"Ventas sin costo estimable ({len(detalle_sin_costo)})", expanded=False):
+            st.caption("No se incluyen en el costo ni en la utilidad (no cuentan como utilidad cero).")
+            st.markdown(_tabla_sin_costo(detalle_sin_costo), unsafe_allow_html=True)
+
+    nota_metodologia([
+        f"Estimación calculada al {fmt_fecha_larga(hoy)}.",
+        "Costo, utilidad y margen usan el costo base actual de cada producto; "
+        "no son costos históricos ni utilidad contable.",
+        "Las ventas sin producto vinculado, sin cantidad o sin costo no se "
+        "suman como utilidad cero: se informan por separado.",
+        "No se calcula rentabilidad por área porque las ventas de FUDO no "
+        "tienen área asociada.",
+        "El total del detalle no se suma a los ingresos del reporte horario: "
+        "pueden ser las mismas ventas." if comparar_con_ingresos else "",
+    ])
+
+
+# --- Pantalla -------------------------------------------------------------------
 
 
 def render_rentabilidad() -> None:
@@ -560,11 +717,7 @@ def render_rentabilidad() -> None:
 
     page_header(
         "Rentabilidad",
-        "Ventas reales de FUDO y estimaciones de costo, utilidad y margen.",
-    )
-    st.markdown(
-        '<div class="ink-scope">Administración · estimaciones sobre ventas FUDO</div>',
-        unsafe_allow_html=True,
+        "Ingresos reales de FUDO y estimaciones de costo, utilidad y margen",
     )
 
     try:
@@ -574,17 +727,41 @@ def render_rentabilidad() -> None:
         eventos = []
 
     hoy = hoy_chile()
-    col_desde, col_hasta, col_todo = st.columns([1, 1, 1])
+    todo_activo = bool(st.session_state.get("rent_todo", False))
+    col_desde, col_hasta, col_evento, col_todo = st.columns([1, 1, 1.4, 0.9])
     with col_desde:
         desde = st.date_input(
             "Desde",
             value=hoy - timedelta(days=90),
             format="DD/MM/YYYY",
             key="rent_desde",
-            disabled=bool(st.session_state.get("rent_todo", False)),
+            disabled=todo_activo,
         )
     with col_hasta:
-        hasta = st.date_input("Hasta", value=hoy, format="DD/MM/YYYY", key="rent_hasta", disabled=bool(st.session_state.get("rent_todo", False)))
+        hasta = st.date_input(
+            "Hasta", value=hoy, format="DD/MM/YYYY", key="rent_hasta", disabled=todo_activo
+        )
+    evento_filtro: Optional[int] = None
+    with col_evento:
+        if eventos:
+            evento = st.selectbox(
+                "Evento",
+                [None] + eventos,
+                format_func=lambda item: (
+                    "Todos los eventos"
+                    if item is None
+                    else str(item.get("nombre_evento") or "Sin nombre")
+                ),
+                key="rent_evento",
+                help="Filtra solo las ventas que ya tienen un evento asignado.",
+            )
+            if evento is not None:
+                try:
+                    evento_filtro = int(evento.get("id_evento"))
+                except (TypeError, ValueError):
+                    evento_filtro = None
+        else:
+            st.selectbox("Evento", ["Sin eventos registrados"], disabled=True, key="rent_evento_vacio")
     with col_todo:
         st.write("")
         todo = st.checkbox(
@@ -593,36 +770,8 @@ def render_rentabilidad() -> None:
             help="Incluye todas las ventas importadas, sin límite de fechas.",
         )
 
-    evento_filtro: Optional[int] = None
-    if eventos:
-        opciones = [None] + eventos
-        evento = st.selectbox(
-            "Evento registrado",
-            opciones,
-            format_func=lambda item: (
-                "Todos los eventos"
-                if item is None
-                else str(item.get("nombre_evento") or "Sin nombre")
-            ),
-            key="rent_evento",
-            help=(
-                "Solo se filtran ventas que ya tienen un evento almacenado. "
-                "El filtro no crea relaciones entre ventas y eventos."
-            ),
-        )
-        if evento is not None:
-            try:
-                evento_filtro = int(evento.get("id_evento"))
-            except (TypeError, ValueError):
-                evento_filtro = None
-    else:
-        st.caption(
-            "No hay eventos registrados en el catálogo. Las ventas se muestran "
-            "sin filtro por evento."
-        )
-
     if desde > hasta and not todo:
-        st.warning("La fecha desde no puede ser posterior a la fecha hasta.")
+        st.warning("La fecha «Desde» no puede ser posterior a «Hasta».")
         return
 
     try:
@@ -639,10 +788,12 @@ def render_rentabilidad() -> None:
         return
 
     # El reporte horario y el detalle pueden representar las mismas ventas.
-    # Se muestran por separado hasta contar con una conciliación verificable.
-    jornadas = {}
-    conciliadas = {}
+    # Se muestran por separado; solo las jornadas conciliadas se combinan.
+    jornadas: Dict[date, Decimal] = {}
+    conciliadas: Dict[str, Any] = {}
     consulta_horaria_ok = False
+    horarios: List[Dict[str, Any]] = []
+    ingresos = None
     if evento_filtro is None:
         try:
             horarios = _ventas_horarias(None if todo else desde, None if todo else hasta)
@@ -651,292 +802,52 @@ def render_rentabilidad() -> None:
             consulta_horaria_ok = True
         except Exception:
             st.error("No se pudo consultar el reporte horario de FUDO.")
-            horarios = []
         if consulta_horaria_ok:
-            modo = st.radio("Agrupar ingresos por", ["Jornada comercial", "Fecha calendario"],
-                            horizontal=True, key="rentabilidad_modo_horario")
-            if modo == "Jornada comercial":
-                from datetime import date
-                horarios = []
-                for fila in filas_jornada:
-                    fecha = date.fromisoformat(str(fila["fecha_venta"])[:10])
-                    if int(fila["hora"]) < 6:
-                        fecha -= timedelta(days=1)
-                    if not todo and not (desde <= fecha <= hasta):
-                        continue
-                    horarios.append(dict(fila, fecha_venta=fecha.isoformat()))
-                st.caption("Filtro horario por jornada comercial: 06:00 a 05:59. El detalle por producto conserva su fecha original.")
-            else:
-                st.caption("Filtro horario por fecha calendario original de FUDO. El análisis por artista conserva la jornada comercial.")
-        if horarios:
-            from decimal import Decimal
-
-            ingresos = sum((Decimal(str(f["total_venta"])) for f in horarios), Decimal(0))
-            operaciones = sum(int(f["cantidad_operaciones"]) for f in horarios)
-            st.markdown("### Ingresos del reporte horario FUDO")
-            metric_grid([
-                {"label": "Ventas reales (reporte horario)", "value": _clp(ingresos),
-                 "hint": "Ingresos informados por FUDO.", "tone": "wine"},
-                {"label": "Operaciones de venta", "value": fmt_cantidad(operaciones),
-                 "hint": "No equivale a unidades de productos.", "tone": "default"},
-                {"label": "Ticket promedio", "value": _clp(ingresos / operaciones) if operaciones else "—",
-                 "hint": "Ingresos del reporte divididos por operaciones.", "tone": "muted"},
-                {"label": "Registros horarios", "value": fmt_cantidad(len(horarios)),
-                 "hint": "Filas del reporte resumido.", "tone": "green"},
-            ])
-            st.info("Estos ingresos no se suman al detalle por producto: pueden corresponder a las mismas ventas. El reporte horario no permite calcular costos ni utilidad por producto.")
-            diario = pd.DataFrame(horarios)
-            diario["total_venta"] = pd.to_numeric(diario["total_venta"])
-            serie = diario.groupby("fecha_venta")["total_venta"].sum()
-            metric_grid([
-                {"label": "Jornadas con datos" if modo == "Jornada comercial" else "Días con datos",
-                 "value": fmt_cantidad(len(serie)), "tone": "default"},
-                {"label": "Promedio de ingresos", "value": _clp(ingresos / len(serie)),
-                 "hint": "Solo fechas o jornadas con registros importados.", "tone": "muted"},
-            ])
-            datos_grafico = serie.rename("Ingresos").reset_index()
-            datos_grafico["Jornada"] = datos_grafico["fecha_venta"].map(fmt_fecha)
-            _grafico_barras(datos_grafico, "Jornada", "Ingresos")
-        elif consulta_horaria_ok:
-            st.info("No hay ingresos horarios para el rango y agrupación seleccionados.")
-        if consulta_horaria_ok:
-            st.markdown("### Rentabilidad de jornadas conciliadas")
-            st.caption("Siempre por jornada comercial, independientemente de la agrupación del gráfico horario.")
-            try:
-                from services.conciliacion import consultar_conciliacion
-                _, h, d, pendientes_c, sin_costo_c, costos, firmas, confirmaciones = consultar_conciliacion(None if todo else desde, None if todo else hasta)
-                vigentes = [k for k in sorted(h.keys() & d.keys()) if h[k] == d[k] and not pendientes_c[k] and not sin_costo_c[k] and confirmaciones.get(k) == firmas[k]]
-                conciliadas = {k: h[k] - costos[k] for k in vigentes}
-                ventas_c = sum(h[k] for k in vigentes)
-                costo_c = sum(costos[k] for k in vigentes)
-                utilidad_c = ventas_c - costo_c
-                metric_grid([
-                    {"label": "Jornadas conciliadas", "value": f"{len(vigentes)} de {len(h)}", "tone": "default"},
-                    {"label": "Ingresos conciliados", "value": _clp(ventas_c) if vigentes else "—", "tone": "wine"},
-                    {"label": "Costo estimado conciliado", "value": _clp(costo_c) if vigentes else "—", "tone": "muted"},
-                    {"label": "Utilidad bruta conciliada", "value": _clp(utilidad_c) if vigentes else "—", "tone": "green"},
-                    {"label": "Margen conciliado", "value": _pct(100 * utilidad_c / ventas_c) if ventas_c > 0 else "—", "tone": "default"},
-                    {"label": "Cobertura de ingresos FUDO", "value": _pct(100 * ventas_c / sum(h.values())) if sum(h.values()) > 0 else "—", "tone": "muted"},
-                ])
-                if vigentes:
-                    st.markdown(_tabla_resumen([{"Jornada": fmt_fecha(k), "Ingresos": _clp(h[k]), "Costo estimado": _clp(costos[k]), "Utilidad bruta": _clp(h[k]-costos[k]), "Margen": _pct(100*(h[k]-costos[k])/h[k]) if h[k]>0 else "—"} for k in vigentes]), unsafe_allow_html=True)
-                else:
-                    st.info("No hay jornadas con conciliación vigente en el período.")
-                st.caption("Solo confirmaciones vigentes. Costos base actuales; no incluye pagos de artistas ni otros gastos. No representa utilidad contable.")
-            except Exception:
-                st.warning("No se pudo verificar la vigencia de las conciliaciones. Rentabilidad conciliada no disponible.")
-        if consulta_horaria_ok and (horarios or jornadas):
-            if not resumen.get("con_datos"):
-                st.caption("Sin ventas detalladas por producto. Costo, utilidad y margen no disponibles.")
-                if consulta_horaria_ok:
-                    _artistas_por_jornada(eventos, jornadas, None if todo else desde, None if todo else hasta, conciliadas=conciliadas)
-                return
-            st.markdown("### Rentabilidad del detalle por producto")
+            horarios, ingresos = _seccion_ingresos(horarios, filas_jornada, desde, hasta, todo)
+            st.divider()
+            conciliadas = _seccion_conciliadas(desde, hasta, todo)
+            st.divider()
     else:
-        st.caption("El reporte horario no se atribuye a eventos registrados.")
+        st.caption(
+            "Con un evento seleccionado solo se muestra el detalle por producto: "
+            "el reporte horario no tiene evento asignado."
+        )
 
     if resumen.get("con_datos"):
-        total_detalle = resumen.get("ventas_totales")
-        monto_costeado = resumen.get("monto_con_costo")
-        registros = int(resumen.get("total_registros") or 0)
-        costeados = int(resumen.get("ventas_con_costo") or 0)
-        cobertura = (100 * (monto_costeado or 0) / total_detalle
-                     if total_detalle is not None and total_detalle > 0
-                     and not resumen.get("registros_sin_total")
-                     and not resumen.get("truncado")
-                     and 0 <= (monto_costeado or 0) <= total_detalle else None)
-        st.markdown("### Cobertura de costos del detalle")
-        metric_grid([
-            {"label": "Ventas detalladas con costo", "value": _clp(monto_costeado),
-             "hint": "Monto de ventas con producto, cantidad y costo válidos.", "tone": "green"},
-            {"label": "Cobertura monetaria del detalle", "value": _pct(cobertura),
-             "hint": "No representa cobertura de todas las ventas FUDO.", "tone": "muted"},
-            {"label": "Registros con costo", "value": f"{costeados} de {registros}",
-             "hint": "Registros detallados analizados.", "tone": "default"},
-        ])
-        if evento_filtro is None and consulta_horaria_ok and horarios:
-            st.info(
-                f"Reporte horario: {_clp(ingresos)}. Detalle importado: {_clp(total_detalle)}. "
-                "Las fuentes no se suman; solo las jornadas con confirmación vigente se consideran conciliadas. "
-                "No se calcula cobertura global ni margen general del negocio."
-            )
-        if costeados < registros or resumen.get("truncado"):
-            st.warning("Cobertura parcial: la utilidad y el margen corresponden solo al detalle con costo estimable.")
-
-    registros_sin_total = int(resumen.get("registros_sin_total") or 0)
-    registros_sin_cantidad = int(resumen.get("registros_sin_cantidad") or 0)
-    pendientes = int(resumen.get("ventas_pendientes") or 0)
-    sin_costo = int(resumen.get("ventas_identificadas_sin_costo") or 0)
-
-    hint_ventas = "Todas las ventas importadas, con o sin producto vinculado."
-    if registros_sin_total:
-        hint_ventas += f" {registros_sin_total} registro(s) sin total informado."
-
-    hint_cantidad = "Cantidad informada en el archivo de FUDO."
-    if registros_sin_cantidad:
-        hint_cantidad += f" {registros_sin_cantidad} registro(s) sin cantidad."
-
-    metric_grid(
-        [
-            {
-                "label": "Ventas del detalle",
-                "value": _clp(resumen.get("ventas_totales")),
-                "hint": hint_ventas,
-                "tone": "wine",
-            },
-            {
-                "label": "Cantidad vendida",
-                "value": (
-                    fmt_cantidad(resumen.get("cantidad_total"))
-                    if resumen.get("cantidad_total") is not None
-                    else "—"
-                ),
-                "hint": hint_cantidad,
-                "tone": "default",
-            },
-            {
-                "label": "Ventas identificadas",
-                "value": fmt_cantidad(resumen.get("ventas_identificadas")),
-                "hint": "Con producto vinculado, tengan o no costo válido.",
-                "tone": "green",
-            },
-            {
-                "label": "Pendientes de vincular",
-                "value": fmt_cantidad(pendientes),
-                "hint": "Sin producto. No se les asigna utilidad cero.",
-                "tone": "amber",
-            },
-        ]
-    )
-
-    metric_grid(
-        [
-            {
-                "label": "Costo estimado",
-                "value": _clp(resumen.get("costo_estimado")),
-                "hint": "Calculado con el costo_base vigente, no histórico.",
-                "tone": "muted",
-            },
-            {
-                "label": "Utilidad bruta estimada",
-                "value": _clp(resumen.get("utilidad_estimada")),
-                "hint": "Solo ventas con producto, cantidad y costo válidos.",
-                "tone": "green",
-            },
-            {
-                "label": "Margen del detalle con costo",
-                "value": _pct(resumen.get("margen_estimado")),
-                "hint": "Sobre las ventas que sí tienen costo estimado.",
-                "tone": "default",
-            },
-        ]
-    )
-
-    st.markdown(
-        '<div class="ink-data-note">'
-        f"Estimación calculada al {escape(fmt_fecha_larga(hoy))}. "
-        "Los costos, la utilidad y el margen usan el costo base actual de cada "
-        "producto y no representan costos históricos ni utilidad contable. "
-        "Las ventas sin producto vinculado, sin cantidad o sin costo válido no "
-        "se suman como utilidad cero: se informan por separado."
-        + (
-            " No se calcula rentabilidad por área porque las ventas de FUDO no "
-            "tienen área asociada."
-        )
-        + "</div>",
-        unsafe_allow_html=True,
-    )
-
-    if pendientes:
-        st.info(
-            f"{fmt_cantidad(pendientes)} venta(s) están pendientes de vinculación "
-            f"por un total informado de {_clp(resumen.get('monto_pendiente'))}. "
-            "No se incluyen en el costo ni en la utilidad estimada."
-        )
-    if sin_costo:
-        st.warning(
-            f"{fmt_cantidad(sin_costo)} venta(s) identificadas no tienen costo, "
-            "cantidad o total suficiente para estimar su utilidad. Se muestran "
-            "aparte y no se contabilizan como utilidad cero."
-        )
-    if resumen.get("truncado"):
-        st.warning(
-            "Se analizaron las primeras 10.000 ventas del período. Acota las "
-            "fechas para un cálculo completo."
-        )
-
-    if not resumen.get("con_datos"):
+        _seccion_detalle(resumen, hoy, comparar_con_ingresos=ingresos is not None)
+    elif not (consulta_horaria_ok and (horarios or jornadas)):
         mostrar_vacio(
             "Aún no hay ventas importadas para el período seleccionado. "
-            "Carga un archivo desde Ventas de FUDO para comenzar."
+            "Carga un archivo desde «Gestión de ventas» para comenzar."
         )
-        if st.button("Ir a Ventas de FUDO", key="rent_ir_fudo", type="primary"):
+        if st.button("Ir a Gestión de ventas", key="rent_ir_fudo", type="primary"):
             go("fudo")
         return
+    else:
+        st.markdown("### Rentabilidad del detalle por producto")
+        st.caption("Sin ventas detalladas por producto en el período: costo, utilidad y margen no disponibles.")
 
-    st.markdown("---")
-    _graficos(resumen)
-
-    categorias = resumen.get("por_categoria") or []
-    productos = resumen.get("por_producto") or []
-    if categorias or productos:
-        with st.expander("Detalle por categoría", expanded=True):
-            if categorias:
-                st.markdown(
-                    _tabla_agrupada(categorias, etiqueta="Categoría"),
-                    unsafe_allow_html=True,
-                )
-            else:
-                st.caption("Sin categorías con costo válido.")
-        with st.expander("Detalle por producto", expanded=False):
-            if productos:
-                st.markdown(
-                    _tabla_agrupada(productos, etiqueta="Producto"),
-                    unsafe_allow_html=True,
-                )
-            else:
-                st.caption("Sin productos con costo válido.")
-
-    detalle_sin_costo = resumen.get("sin_costo") or []
-    if detalle_sin_costo:
-        with st.expander(
-            f"Ventas identificadas sin costo estimable ({len(detalle_sin_costo)})",
-            expanded=True,
-        ):
-            st.caption(
-                "Estas ventas no se incluyen en el costo ni en la utilidad. "
-                "No se muestran como utilidad cero."
-            )
-            st.markdown(
-                _tabla_sin_costo(detalle_sin_costo),
-                unsafe_allow_html=True,
-            )
-
-    st.markdown("---")
+    st.divider()
     if evento_filtro is None:
         if consulta_horaria_ok:
-            _artistas_por_jornada(eventos, jornadas, None if todo else desde, None if todo else hasta, conciliadas=conciliadas)
+            _artistas_por_jornada(
+                eventos, jornadas, None if todo else desde, None if todo else hasta,
+                conciliadas=conciliadas,
+            )
         else:
-            st.warning("Rentabilidad por artista no disponible: no se pudo consultar el reporte horario.")
+            st.warning("Jornadas con artistas no disponibles: no se pudo consultar el reporte horario.")
     else:
-        _seccion_artistas(None, True)
+        st.info("Las jornadas con artistas se calculan con todas las ventas. Elige «Todos los eventos» para verlas.")
 
     eventos_agrupados = resumen.get("eventos") or []
-    eventos_con_id = [
-        fila for fila in eventos_agrupados if fila.get("id_evento") is not None
-    ]
-    with st.expander("Ventas por evento registrado", expanded=False):
-        if eventos_con_id:
-            st.caption(
-                "Solo se agrupan ventas que ya tienen un id_evento almacenado. "
-                "No se infiere ni se inventa una relación entre ventas y eventos."
-            )
-            st.markdown(
-                _tabla_eventos(eventos_agrupados),
-                unsafe_allow_html=True,
-            )
-        else:
-            st.info(
-                "Las ventas analizadas no tienen evento registrado. No se "
-                "atribuyen ventas a eventos."
-            )
+    eventos_con_id = [fila for fila in eventos_agrupados if fila.get("id_evento") is not None]
+    if resumen.get("con_datos"):
+        with st.expander("Ventas por evento asignado", expanded=False):
+            if eventos_con_id:
+                st.caption(
+                    "Solo se agrupan las ventas que ya tienen un evento asignado; "
+                    "no se deduce el evento a partir de la fecha."
+                )
+                st.markdown(_tabla_eventos(eventos_agrupados), unsafe_allow_html=True)
+            else:
+                st.info("Ninguna venta del período tiene un evento asignado.")

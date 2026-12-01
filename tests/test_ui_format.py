@@ -48,3 +48,28 @@ def test_resolver_area_acepta_nombre_id_y_todas():
     assert resolver_area("barra", areas) == "Barra"
     assert resolver_area("Bodega", areas) == "Bodega"
     assert resolver_area(None, areas) is None
+
+
+def test_fmt_dia_semana_semana_y_mes():
+    from datetime import date
+
+    from ui.format import fmt_dia_semana, fmt_mes, fmt_semana
+
+    assert fmt_dia_semana("2026-11-30") == "Lun 30/11"
+    assert fmt_dia_semana(date(2026, 12, 6)) == "Dom 06/12"
+    assert fmt_dia_semana(None) == "—"
+    # Un domingo pertenece a la semana que empezó el lunes anterior.
+    assert fmt_semana("2026-12-06") == "Sem. 30/11–06/12"
+    # Semana que cruza el año.
+    assert fmt_semana("2027-01-01") == "Sem. 28/12–03/01"
+    assert fmt_mes("2026-11-15") == "Nov 2026"
+    assert fmt_mes("2027-01-01") == "Ene 2027"
+
+
+def test_plural():
+    from ui.format import plural
+
+    assert plural(1, "venta") == "1 venta"
+    assert plural(0, "venta") == "0 ventas"
+    assert plural(1500, "registro") == "1.500 registros"
+    assert plural(2, "día") == "2 días"

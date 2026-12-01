@@ -17,7 +17,7 @@ from core.tiempo import ahora_chile
 from data.inventario import REFRESCO_SEGUNDOS, filtrar_inventario, inventario_visible
 from ui.feedback import boton_reintentar, cargando, mostrar_error, mostrar_vacio
 from ui.format import area_visible, fmt_cantidad
-from ui.layout import page_header, status_badge
+from ui.layout import nota_metodologia, page_header, status_badge
 
 ADMINISTRADOR = "Administrador"
 ESTADOS = ["Todos", "Disponible", "Bajo", "Crítico", "Sin stock"]
@@ -103,11 +103,15 @@ def render_inventario() -> None:
         f'<div class="ink-scope">{escape(alcance)}</div>',
         unsafe_allow_html=True,
     )
-    st.caption(
-        "El stock se calcula a partir de todos los movimientos registrados "
-        "(sin separar por usuario) y no se almacena como un total aparte. "
-        "Entradas y ajustes positivos suman; salidas, mermas y ajustes "
-        "negativos restan. «Ajustes» muestra el neto con signo."
+    nota_metodologia(
+        [
+            "El stock se calcula con todos los movimientos registrados, de "
+            "cualquier usuario.",
+            "Entradas y ajustes positivos suman; salidas, mermas y ajustes "
+            "negativos restan.",
+            "«Ajustes» muestra el neto con signo.",
+        ],
+        titulo="¿Cómo se calcula el stock?",
     )
 
     _contenido_inventario(user, es_admin, area)
@@ -178,7 +182,7 @@ def _contenido_inventario(user: Dict[str, Any], es_admin: bool, area: str) -> No
         '<div class="ink-table-meta">'
         f"<span>{len(filtradas)} de {len(filas)} productos</span>"
         f"<span>{escape(detalle_stock)} Actualizado a las "
-        f"{ahora_chile().strftime('%H:%M:%S')} · se actualiza solo cada "
+        f"{ahora_chile().strftime('%H:%M')} · se actualiza solo cada "
         f"{REFRESCO_SEGUNDOS} s.</span>"
         "</div>",
         unsafe_allow_html=True,

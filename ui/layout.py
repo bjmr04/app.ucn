@@ -147,6 +147,15 @@ def placeholder(title: str, message: str, badge: str = "Próxima etapa") -> None
     )
 
 
+def nota_metodologia(puntos: Iterable[str], titulo: str = "¿Cómo se calcula?") -> None:
+    """Explicaciones de cálculo agrupadas en un desplegable con viñetas."""
+    lista = [str(p).strip() for p in puntos if p and str(p).strip()]
+    if not lista:
+        return
+    with st.expander(titulo, expanded=False):
+        st.markdown("\n".join(f"- {p}" for p in lista))
+
+
 def empty_state(message: str) -> None:
     """Mensaje para listas o tablas sin datos."""
     st.markdown(

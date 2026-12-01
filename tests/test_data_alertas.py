@@ -174,3 +174,76 @@ def test_resumen_sin_productos(monkeypatch):
         "recuperados": 0,
     }
     assert resumen["total_productos"] == 0
+
+
+# --- Tabla única: orden por criticidad y filtros --------------------------------
+
+
+def _fila_alerta(id_producto, nombre, estado, stock, minimo):
+    return {
+        "id_producto": id_producto,
+        "nombre": nombre,
+        "categoria": "Bar",
+        "unidad": "UN",
+        "stock_actual": stock,
+        "stock_minimo": minimo,
+        "estado": estado,
+    }
+
+
+def test_unificar_alertas_ordena_de_mas_a_menos_critico():
+    from data.alertas import unificar_alertas
+
+    en_alerta = [
+        _fila_alerta(1, "Limones", "Bajo", 9, 10),
+        _fila_alerta(2, "Hielo", "Crítico", 1, 10),
+        _fila_alerta(3, "Ron", "Sin stock", 0, 5),
+        _fila_alerta(4, "Pisco", "Crítico", 6, 10),
+        _fila_alerta(5, "Menta", "Bajo", 7, 10),
+    ]
+    recuperados = [
+        {"id_producto": 6, "producto": "Vodka", "stock_actual": 12, "stock_minimo": 10,
+         "area": "Bar", "recuperado_a": "2026-11-30T12:00:00"},
+        # Se recuperó y volvió a caer: solo aparece con su estado actual.
+        {"id_producto": 1, "producto": "Limones", "stock_actual": 9, "stock_minimo": 10},
+    ]
+    stock_areas = {2: {"Bar": 1.0}, 6: {"Bar": 12.0}}
+
+    filas = unificar_alertas(en_alerta, recuperados, stock_areas)
+
+    assert [f["producto"] for f in filas] == [
+        "Ron", "Hielo", "Pisco", "Menta", "Limones", "Vodka",
+    ]
+    assert [f["estado"] for f in filas] == [
+        "Sin stock", "Crítico", "Crítico", "Bajo", "Bajo", "Recuperado hoy",
+    ]
+    assert filas[1]["areas"] == {"Bar": 1.0}
+    assert filas[-1]["area_entrada"] == "Bar"
+
+
+def test_stock_por_area_agrupa_por_nombre_de_area():
+    from data.alertas import _stock_por_area
+
+    snapshot = {(1, 10): {"stock": 3}, (1, 20): {"stock": 2}, (2, 10): {"stock": 0}}
+    areas = {10: "Bar", 20: "Cocina"}
+
+    assert _stock_por_area(snapshot, areas) == {
+        1: {"Bar": 3.0, "Cocina": 2.0},
+        2: {"Bar": 0.0},
+    }
+
+
+def test_filtrar_alertas_por_estado_y_area():
+    from views.alertas import filtrar_alertas
+
+    alertas = [
+        {"producto": "Ron", "estado": "Sin stock", "areas": {"Bar": 0}},
+        {"producto": "Papas", "estado": "Crítico", "areas": {"Cocina": 1}},
+        {"producto": "Hielo", "estado": "Bajo", "areas": {"Bar": 2, "Cocina": 1}},
+        {"producto": "Vodka", "estado": "Recuperado hoy", "areas": {}, "area_entrada": "Bar"},
+    ]
+
+    assert [f["producto"] for f in filtrar_alertas(alertas, ["Crítico", "Bajo"])] == ["Papas", "Hielo"]
+    assert [f["producto"] for f in filtrar_alertas(alertas, None, "Bar")] == ["Ron", "Hielo", "Vodka"]
+    assert [f["producto"] for f in filtrar_alertas(alertas, ["Bajo"], "Cocina")] == ["Hielo"]
+    assert len(filtrar_alertas(alertas)) == 4

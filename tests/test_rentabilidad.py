@@ -337,3 +337,51 @@ def test_vinculacion_por_nombre_actualiza_en_lotes(monkeypatch):
     assert [len(lote) for lote in cliente.lotes] == [100, 100, 50]
     assert cliente.lotes[0][0] == 1
     assert cliente.lotes[-1][-1] == 250
+
+
+# --- Gráfico de ingresos por día, semana y mes ----------------------------------
+
+
+def _ingresos_diarios():
+    from datetime import date
+
+    return {
+        date(2026, 11, 28): 100,  # sábado
+        date(2026, 11, 29): 200,  # domingo (misma semana)
+        date(2026, 11, 30): 300,  # lunes: nueva semana
+        "2026-12-01": 400,        # también acepta texto ISO
+    }
+
+
+def test_agrupar_ingresos_por_dia():
+    from views.rentabilidad import _agrupar_ingresos
+
+    tabla = _agrupar_ingresos(_ingresos_diarios(), "Días")
+    assert list(tabla["Periodo"]) == ["Sáb 28/11", "Dom 29/11", "Lun 30/11", "Mar 01/12"]
+    assert list(tabla["Ingresos"]) == [100, 200, 300, 400]
+    assert list(tabla["Detalle"])[0] == "28/11/2026"
+
+
+def test_agrupar_ingresos_por_semana_lunes_a_domingo():
+    from views.rentabilidad import _agrupar_ingresos
+
+    tabla = _agrupar_ingresos(_ingresos_diarios(), "Semanas")
+    assert list(tabla["Periodo"]) == ["Sem. 23/11–29/11", "Sem. 30/11–06/12"]
+    assert list(tabla["Ingresos"]) == [300, 700]
+    assert list(tabla["Dias"]) == [2, 2]
+    assert tabla["Ingresos"].sum() == 1000
+
+
+def test_agrupar_ingresos_por_mes():
+    from views.rentabilidad import _agrupar_ingresos
+
+    tabla = _agrupar_ingresos(_ingresos_diarios(), "Meses")
+    assert list(tabla["Periodo"]) == ["Nov 2026", "Dic 2026"]
+    assert list(tabla["Ingresos"]) == [600, 400]
+    assert list(tabla["Detalle"]) == ["Noviembre 2026", "Diciembre 2026"]
+
+
+def test_agrupar_ingresos_vacio():
+    from views.rentabilidad import _agrupar_ingresos
+
+    assert _agrupar_ingresos({}, "Semanas").empty

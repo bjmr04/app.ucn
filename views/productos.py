@@ -351,7 +351,7 @@ def render_productos() -> None:
         st.error("No tienes permisos para acceder a esta sección.")
         st.stop()
 
-    page_header("Productos", "Administración del catálogo de productos")
+    page_header("Productos", "Catálogo de productos, costos base y niveles de stock")
     render_flash()
     st.markdown(
         '<div class="ink-scope">Administración · catálogo de productos</div>',

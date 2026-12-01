@@ -94,7 +94,7 @@ def _panel_actualizacion(ultimo: Optional[Dict[str, Any]]) -> str:
         '<div class="ink-panel">'
         '<div class="ink-panel-label">Última actualización</div>'
         f'<div class="ink-panel-stamp">{escape(sello)}</div>'
-        '<div class="ink-panel-hint">Datos de Supabase, se actualizan cada minuto.</div>'
+        '<div class="ink-panel-hint">Los datos se actualizan cada minuto.</div>'
         f'<div class="ink-panel-hint">{escape(detalle)}</div>'
         "</div>"
     )
@@ -275,7 +275,7 @@ def render_inicio() -> None:
                 "de existencias de tu área."
             )
 
-    st.markdown("## Movimientos recientes")
+    st.markdown("### Movimientos recientes")
     if movimientos:
         st.caption(
             "Últimos movimientos de todas las áreas."

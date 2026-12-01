@@ -1,4 +1,5 @@
 """Rentabilidad por artista: ventas del día de la presentación vs. día normal."""
+import json
 from datetime import date
 from pathlib import Path
 
@@ -224,17 +225,31 @@ ADMIN = {
 }
 
 
-def _app_rentabilidad(monkeypatch, artistas):
+HORARIOS = [
+    {"fecha_venta": "2026-10-09", "hora": 20, "total_venta": 100_000, "cantidad_operaciones": 10},
+    {"fecha_venta": "2026-10-10", "hora": 21, "total_venta": 200_000, "cantidad_operaciones": 15},
+    # 01:00 del 11/10 pertenece a la jornada comercial del 10/10.
+    {"fecha_venta": "2026-10-11", "hora": 1, "total_venta": 50_000, "cantidad_operaciones": 5},
+]
+
+
+def _conciliacion(desde=None, hasta=None):
+    h = {"2026-10-09": 100_000, "2026-10-10": 250_000}
+    ceros = {k: 0 for k in h}
+    costos = {"2026-10-09": 40_000, "2026-10-10": 100_000}
+    firmas = {k: "firma" for k in h}
+    return None, h, dict(h), ceros, dict(ceros), costos, firmas, {"2026-10-10": "firma"}
+
+
+def _app_rentabilidad(monkeypatch, escala=None):
+    import services.conciliacion as conciliacion
     import views.rentabilidad as vista
 
-    resumen = {
-        "con_datos": True,
-        "total_registros": 3,
-        "ventas_totales": 230_000,
-        "artistas": artistas,
-    }
-    monkeypatch.setattr(vista, "listar_eventos", lambda **_: [])
+    resumen = {"con_datos": False, "total_registros": 0, "ventas_totales": 0}
+    monkeypatch.setattr(vista, "listar_eventos", lambda **_: [_evento(1, "2026-10-10")])
     monkeypatch.setattr(vista, "resumen_rentabilidad", lambda **_: resumen)
+    monkeypatch.setattr(vista, "_ventas_horarias", lambda desde, hasta: list(HORARIOS))
+    monkeypatch.setattr(conciliacion, "consultar_conciliacion", _conciliacion)
 
     app = AppTest.from_file(
         str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30
@@ -242,28 +257,33 @@ def _app_rentabilidad(monkeypatch, artistas):
     app.session_state["logged_in"] = True
     app.session_state["user"] = ADMIN
     app.session_state["page"] = "rentabilidad"
+    app.session_state["rent_todo"] = True
+    if escala:
+        app.session_state["rent_escala_ingresos"] = escala
     return app.run()
 
 
-def test_vista_muestra_rentabilidad_por_artista(monkeypatch):
-    ventas = VENTAS_NORMALES + [_venta("2026-10-10", 150_000, cantidad=20)]
-    artistas = calcular_rentabilidad_artistas(
-        ventas, PRODUCTOS, [_evento(1, "2026-10-10")], hoy="2026-11-01"
-    )
-    app = _app_rentabilidad(monkeypatch, artistas)
+def test_vista_muestra_jornadas_con_artistas(monkeypatch):
+    app = _app_rentabilidad(monkeypatch)
 
     assert not app.exception
     contenido = "\n".join(str(item.value) for item in app.markdown)
-    assert "Rentabilidad por artista" in contenido
+    assert "Ingresos del reporte horario FUDO" in contenido
+    assert "Jornadas con artistas" in contenido
     assert "Trío Azul" in contenido
-    assert "10/10/2026" in contenido
-    assert "+$80.000" in contenido  # ganancia del día
-    assert "+$50.000" in contenido  # ganancia vs. día normal
+    assert "Sáb 10/10/2026" in contenido
+    assert "$150.000" in contenido  # ventas vs. jornada sin evento
+    assert "$100.000" in contenido  # utilidad conciliada − pago del artista
+    assert "Conciliado" in contenido
 
 
-def test_vista_pide_migracion_si_falta_la_columna(monkeypatch):
-    artistas = calcular_rentabilidad_artistas([], [], [{"id_evento": 1}])
-    app = _app_rentabilidad(monkeypatch, artistas)
+@pytest.mark.parametrize("escala", ["Días", "Semanas", "Meses"])
+def test_grafico_de_ingresos_cambia_de_escala(monkeypatch, escala):
+    app = _app_rentabilidad(monkeypatch, escala=escala)
 
     assert not app.exception
-    assert any("006_add_fecha_evento.sql" in str(aviso.value) for aviso in app.warning)
+    graficos = app.get("vega_lite_chart")
+    assert graficos, "debe mostrarse el gráfico de ingresos"
+    spec = json.dumps(json.loads(graficos[0].proto.spec), ensure_ascii=False)
+    titulo = {"Días": "Ingresos por día", "Semanas": "Ingresos por semana", "Meses": "Ingresos por mes"}
+    assert titulo[escala] in spec

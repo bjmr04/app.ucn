@@ -1,4 +1,4 @@
-"""Pantalla de Ventas de FUDO.
+"""Pantalla de Gestión de ventas (FUDO).
 
 Tres pestañas: importación guiada con confirmación explícita, vinculación
 manual de productos pendientes y consulta de ventas recientes. No muestra
@@ -25,9 +25,51 @@ from data.productos import listar_productos
 from data.ventas import listar_ventas, vincular_ventas_por_nombre
 from services.fudo_import import CAMPOS_DESTINO, CAMPOS_REQUERIDOS
 from ui.feedback import boton_reintentar, cargando, mostrar_error, mostrar_vacio
-from ui.format import fmt_cantidad, fmt_clp, fmt_fecha, fmt_fecha_hora
-from ui.layout import metric_grid, page_header, status_badge
+from ui.format import fmt_cantidad, fmt_clp, fmt_fecha, fmt_fecha_hora, fmt_pct, plural
+from ui.layout import metric_grid, nota_metodologia, page_header, status_badge
 from ui.state import flash, go, render_flash
+
+TONO_CONCILIACION = {
+    "Conciliado": "green",
+    "Pendiente de confirmación": "default",
+    "Diferencia de montos": "red",
+    "Requiere nueva revisión": "amber",
+    "Datos incompletos": "amber",
+    "Sin detalle": "muted",
+    "Sin reporte FUDO": "muted",
+}
+
+
+def _tabla_horaria(registros: List[Dict[str, Any]]) -> None:
+    """Registros del reporte horario con encabezados y formato legibles."""
+    st.dataframe(
+        pd.DataFrame(
+            [
+                {
+                    "Fecha": fmt_fecha(r.get("fecha")),
+                    "Hora": f"{int(r.get('hora') or 0):02d}:00",
+                    "Ingresos": fmt_clp(r.get("ventas")),
+                    "Operaciones": fmt_cantidad(r.get("cantidad_operaciones")),
+                }
+                for r in registros
+            ]
+        ),
+        hide_index=True,
+        width="stretch",
+    )
+
+
+def _fila_exportable(fila: Dict[str, Any], productos: Dict[int, Dict[str, Any]]) -> Dict[str, Any]:
+    """Fila del CSV de detalle con encabezados legibles y nombre del producto."""
+    vinculado = fila.get("id_producto_relacionado")
+    producto = productos.get(int(vinculado)) if vinculado is not None else None
+    return {
+        "Fecha": fmt_fecha(fila.get("fecha_venta")),
+        "Producto informado por FUDO": fila.get("producto_identificado"),
+        "Cantidad": fila.get("cantidad_total"),
+        "Total venta": fila.get("total_venta"),
+        "Producto vinculado": (producto or {}).get("nombre_producto") or ("Sin vincular" if vinculado is None else f"Producto {vinculado}"),
+    }
 
 SUGERENCIAS = {
     "referencia_venta": ("id venta", "id_venta", "ticket", "folio", "comanda", "referencia"),
@@ -314,8 +356,8 @@ def _render_resumen_horario(contenido, nombre, user, firma):
     from services.fudo_resumen import leer_reporte_resumido, resumir_reporte
 
     exigir_admin(user)
-    st.markdown("### Reporte de ventas por hora detectado")
-    st.caption("Se utiliza únicamente la hoja Evolución de ventas. No se crean ventas por producto.")
+    st.markdown("### Resumen del archivo")
+    st.caption("Se lee solo la hoja «Evolución de ventas». Este reporte no crea ventas por producto.")
     try:
         registros = leer_reporte_resumido(BytesIO(contenido))
         if not registros:
@@ -359,18 +401,19 @@ def _render_resumen_horario(contenido, nombre, user, firma):
         st.error(str(exc))
         return
     except Exception:
-        st.error("No se pudo validar el reporte horario contra Supabase.")
+        st.error("No se pudo comparar el reporte horario con los datos ya guardados. Intenta nuevamente.")
         return
     metric_grid([
         {"label": "Ventas del archivo", "value": fmt_clp(resumen["ventas_totales"]), "tone": "green"},
         {"label": "Operaciones", "value": fmt_cantidad(resumen["cantidad_operaciones"]), "tone": "muted"},
-        {"label": "Nuevos", "value": fmt_cantidad(len(nuevos)), "tone": "green"},
-        {"label": "Duplicados", "value": fmt_cantidad(duplicados), "tone": "amber"},
+        {"label": "Horas nuevas", "value": fmt_cantidad(len(nuevos)), "tone": "green"},
+        {"label": "Ya importadas", "value": fmt_cantidad(duplicados), "tone": "amber"},
     ])
-    st.dataframe(pd.DataFrame(registros), hide_index=True)
+    with st.expander(f"Ver registros del archivo ({len(registros)})", expanded=False):
+        _tabla_horaria(registros)
     if conflictos:
-        st.error("Existen fechas y horas con montos o cantidades diferentes. No se importará el archivo hasta revisar las diferencias.")
-        st.dataframe(pd.DataFrame(conflictos), hide_index=True)
+        st.error("Hay fechas y horas que ya existen con otros montos u operaciones. El archivo no se importará hasta revisar estas diferencias:")
+        _tabla_horaria(conflictos)
         return
     if not nuevos:
         st.info("Todos los registros ya existen. No se agregaron ventas.")
@@ -784,8 +827,8 @@ def _render_pendientes(user: Dict[str, Any]) -> None:
 
     grupos = _agrupar_pendientes(pendientes)
     st.markdown(
-        f'<div class="ink-table-meta"><span>{len(pendientes)} venta(s) '
-        f"pendientes en {len(grupos)} producto(s) informado(s)</span></div>",
+        f'<div class="ink-table-meta"><span>{plural(len(pendientes), "venta pendiente", "ventas pendientes")} '
+        f"en {plural(len(grupos), 'producto informado', 'productos informados')}</span></div>",
         unsafe_allow_html=True,
     )
     st.markdown(_tabla_pendientes(grupos), unsafe_allow_html=True)
@@ -793,17 +836,16 @@ def _render_pendientes(user: Dict[str, Any]) -> None:
     if not productos:
         st.warning(
             "No hay productos en el catálogo para vincular. Cuando existan "
-            "productos en Administración, podrás relacionar estas ventas."
+            "productos en «Productos», podrás relacionar estas ventas."
         )
         return
 
-    st.markdown("---")
-    st.markdown("**Vincular ventas pendientes**")
+    st.markdown("#### Vincular ventas pendientes")
     grupo = st.selectbox(
         "Producto informado por FUDO",
         grupos,
         format_func=lambda item: (
-            f"{item['producto']} · {item['ventas']} venta(s)"
+            f"{item['producto']} · {plural(item['ventas'], 'venta')}"
         ),
         key="fudo_pendiente_grupo",
     )
@@ -825,7 +867,7 @@ def _render_pendientes(user: Dict[str, Any]) -> None:
 
     if grupo:
         st.caption(
-            f"Se vincularán {fmt_cantidad(grupo['ventas'])} venta(s) de "
+            f"Se vincularán {plural(grupo['ventas'], 'venta')} de "
             f"“{grupo['producto']}”. Solo se modificará la relación con el "
             "producto; se conservan el nombre original, las fechas, los montos "
             "y el respaldo del archivo."
@@ -851,7 +893,7 @@ def _render_pendientes(user: Dict[str, Any]) -> None:
 
         flash(
             "success",
-            f"{fmt_cantidad(resultado['vinculadas'])} venta(s) de "
+            f"{plural(resultado['vinculadas'], 'venta')} de "
             f"“{resultado['producto_identificado']}” quedaron vinculadas a "
             f"{resultado['producto']}.",
         )
@@ -895,8 +937,8 @@ def _render_historial_horario() -> None:
             fecha = date.fromisoformat(str(f["fecha_venta"])[:10])
             hora = int(f["hora"])
             jornada = fecha - timedelta(days=1) if hora < 6 else fecha
-            datos.append({"Fecha FUDO": fecha.isoformat(), "Hora": f"{hora:02d}:00",
-                          "Jornada comercial": jornada.isoformat(),
+            datos.append({"Fecha FUDO": fecha, "Hora": f"{hora:02d}:00",
+                          "Jornada comercial": jornada,
                           "Ingresos CLP": Decimal(str(f["total_venta"])),
                           "Operaciones": int(f["cantidad_operaciones"]) if f["cantidad_operaciones"] is not None else None})
     except Exception:
@@ -911,8 +953,21 @@ def _render_historial_horario() -> None:
         {"label": "Registros horarios", "value": fmt_cantidad(len(datos)), "tone": "green"},
     ])
     df = pd.DataFrame(datos).sort_values(["Fecha FUDO", "Hora"], ascending=False)
-    st.dataframe(df, hide_index=True, width="stretch")
-    st.download_button("Descargar historial horario CSV", df.to_csv(index=False).encode("utf-8-sig"),
+    df["Ingresos CLP"] = pd.to_numeric(df["Ingresos CLP"])
+    st.dataframe(
+        df, hide_index=True, width="stretch",
+        column_config={
+            "Fecha FUDO": st.column_config.DateColumn(format="DD/MM/YYYY"),
+            "Jornada comercial": st.column_config.DateColumn(format="DD/MM/YYYY"),
+            "Ingresos CLP": st.column_config.NumberColumn("Ingresos ($)", format="localized"),
+            "Operaciones": st.column_config.NumberColumn(format="localized"),
+        },
+    )
+    exportar = df.assign(**{
+        "Fecha FUDO": df["Fecha FUDO"].map(fmt_fecha),
+        "Jornada comercial": df["Jornada comercial"].map(fmt_fecha),
+    })
+    st.download_button("Descargar historial horario CSV", exportar.to_csv(index=False, sep=";").encode("utf-8-sig"),
                        "historial_fudo_horario.csv", "text/csv", key="hist_hora_csv")
 
 
@@ -925,9 +980,13 @@ def _render_ventas(user: Dict[str, Any]) -> None:
             value=hoy - timedelta(days=30),
             format="DD/MM/YYYY",
             key="fudo_desde",
+            disabled=bool(st.session_state.get("fudo_todo", False)),
         )
     with col_hasta:
-        hasta = st.date_input("Hasta", value=hoy, format="DD/MM/YYYY", key="fudo_hasta")
+        hasta = st.date_input(
+            "Hasta", value=hoy, format="DD/MM/YYYY", key="fudo_hasta",
+            disabled=bool(st.session_state.get("fudo_todo", False)),
+        )
     with col_todo:
         st.write("")
         todo = st.checkbox(
@@ -975,21 +1034,20 @@ def _render_ventas(user: Dict[str, Any]) -> None:
     if not filas:
         mostrar_vacio(
             "No hay ventas importadas para los filtros seleccionados. "
-            "Carga un archivo desde la pestaña Importar."
+            "Carga un archivo desde la pestaña «Importar detalle»."
         )
         return
 
     st.markdown(
-        f'<div class="ink-table-meta"><span>{len(filas)} venta(s)</span>'
-        "<span>Sin datos originales sensibles</span></div>",
+        f'<div class="ink-table-meta"><span>{plural(len(filas), "venta")}</span></div>',
         unsafe_allow_html=True,
     )
     st.markdown(
         _tabla_ventas(filas, productos, eventos),
         unsafe_allow_html=True,
     )
-    exportar = pd.DataFrame([{k: f.get(k) for k in ("fecha_venta", "producto_identificado", "cantidad_total", "total_venta", "id_producto_relacionado")} for f in filas])
-    st.download_button("Descargar detalle consultado CSV", exportar.to_csv(index=False).encode("utf-8-sig"),
+    exportar = pd.DataFrame([_fila_exportable(f, productos) for f in filas])
+    st.download_button("Descargar detalle consultado CSV", exportar.to_csv(index=False, sep=";").encode("utf-8-sig"),
                        "historial_fudo_detalle.csv", "text/csv", key="hist_detalle_csv")
     if len(filas) >= 200:
         st.caption(
@@ -1047,8 +1105,8 @@ def _render_conciliacion() -> None:
     from io import BytesIO
     from repositories.ventas import VentasFudoRepository
 
-    st.subheader("Conciliación de reportes")
-    st.caption("Comparación por jornada comercial (06:00 a 05:59 del día siguiente). La fecha del detalle representa la jornada comercial.")
+    st.markdown("### Conciliación de reportes")
+    st.caption("Compara, por jornada comercial (06:00 a 05:59), los ingresos del reporte horario con la suma del detalle por producto.")
     c1, c2, c3 = st.columns(3)
     todo = c3.checkbox("Todo el período", value=True, key="conc_todo")
     desde = c1.date_input("Desde", hoy_chile() - timedelta(days=30), format="DD/MM/YYYY", key="conc_desde", disabled=todo)
@@ -1075,8 +1133,8 @@ def _render_conciliacion() -> None:
         elif a is not None and b is not None and a == b:
             estado = ("Datos incompletos" if pendientes[fecha] or sin_costo[fecha] else "Conciliado" if confirmaciones.get(fecha) == firmas[fecha] else "Pendiente de confirmación")
         datos.append({"Jornada": fecha, "Ingresos FUDO": a, "Ventas por producto": b,
-                      "Diferencia FUDO - detalle": a-b if a is not None and b is not None else None,
-                      "Proporción detalle (%)": round(b/a*100, 2) if a is not None and a > 0 and b is not None else None,
+                      "Diferencia": a-b if a is not None and b is not None else None,
+                      "% cubierto por detalle": round(b/a*100, 2) if a is not None and a > 0 and b is not None else None,
                       "Pendientes de vincular": pendientes[fecha], "Sin costo estimable": sin_costo[fecha], "Estado": estado})
     metric_grid([
         {"label": "Ingresos FUDO", "value": fmt_clp(sum(h.values())) if h else "—", "tone": "wine"},
@@ -1084,9 +1142,14 @@ def _render_conciliacion() -> None:
         {"label": "Jornadas con ambos reportes", "value": fmt_cantidad(len(h.keys() & d.keys())), "tone": "green"},
         {"label": "Jornadas con montos coincidentes", "value": fmt_cantidad(sum(h[k] == d[k] for k in h.keys() & d.keys())), "tone": "muted"},
     ])
-    st.info("La coincidencia de montos no acredita que sean las mismas operaciones. No se suman las fuentes ni se habilita automáticamente la rentabilidad global o por artista. Una fecha sin registros no equivale a ventas cero.")
+    nota_metodologia([
+        "Que los montos coincidan no prueba que sean las mismas operaciones: por eso cada jornada se confirma manualmente.",
+        "Las dos fuentes nunca se suman.",
+        "Solo las jornadas «Conciliado» se usan para la rentabilidad de jornadas y de artistas.",
+        "Una fecha sin registros no equivale a ventas cero.",
+    ], titulo="¿Cómo funciona la conciliación?")
     df = pd.DataFrame(datos)
-    for campo in ("Ingresos FUDO", "Ventas por producto", "Diferencia FUDO - detalle", "Proporción detalle (%)"):
+    for campo in ("Ingresos FUDO", "Ventas por producto", "Diferencia", "% cubierto por detalle"):
         df[campo] = pd.to_numeric(df[campo], errors="coerce")
     estados = st.multiselect(
         "Filtrar estado",
@@ -1100,23 +1163,28 @@ def _render_conciliacion() -> None:
         cuerpo = []
         for fila in visible.to_dict("records"):
             valores = [fmt_fecha(fila["Jornada"])]
-            for campo in ("Ingresos FUDO", "Ventas por producto", "Diferencia FUDO - detalle"):
+            for campo in ("Ingresos FUDO", "Ventas por producto", "Diferencia"):
                 valores.append("—" if pd.isna(fila[campo]) else fmt_clp(fila[campo]))
-            proporcion = fila["Proporción detalle (%)"]
-            valores.append("—" if pd.isna(proporcion) else f"{proporcion:.2f}".replace(".", ",") + "%")
+            proporcion = fila["% cubierto por detalle"]
+            valores.append("—" if pd.isna(proporcion) else fmt_pct(proporcion, 2))
             valores.extend(fmt_cantidad(fila[campo]) for campo in ("Pendientes de vincular", "Sin costo estimable"))
-            valores.append(fila["Estado"])
-            cuerpo.append("<tr>" + "".join(
+            celdas = "".join(
                 f'<td class="{"is-num" if 1 <= i <= 6 else ""}">{escape(str(valor))}</td>'
                 for i, valor in enumerate(valores)
-            ) + "</tr>")
-        cabecera = "".join(f"<th>{escape(str(campo))}</th>" for campo in visible.columns)
+            )
+            estado = fila["Estado"]
+            celdas += f"<td>{status_badge(estado, TONO_CONCILIACION.get(estado, 'muted'))}</td>"
+            cuerpo.append("<tr>" + celdas + "</tr>")
+        cabecera = "".join(
+            ('<th class="is-num">' if 1 <= i <= 6 else "<th>") + escape(str(campo)) + "</th>"
+            for i, campo in enumerate(visible.columns)
+        )
         st.markdown(
             '<div class="ink-table-wrap"><table class="ink-table">'
             f'<thead><tr>{cabecera}</tr></thead><tbody>{"".join(cuerpo)}</tbody></table></div>',
             unsafe_allow_html=True,
         )
-    st.markdown("### Confirmar conciliación")
+    st.markdown("#### Confirmar una jornada")
     elegibles = [k for k in sorted(h.keys() & d.keys()) if h[k] == d[k] and not pendientes[k] and not sin_costo[k] and confirmaciones.get(k) != firmas[k]]
     if not elegibles:
         st.info("No hay jornadas pendientes que cumplan las condiciones de confirmación.")
@@ -1147,58 +1215,64 @@ def render_fudo() -> None:
         st.error("No tienes permisos para acceder a esta sección.")
         st.stop()
 
-    page_header("Gestión de ventas", "Administra los ingresos de FUDO y el detalle de productos vendidos.")
+    page_header("Gestión de ventas", "Importa los reportes de FUDO, vincula productos y concilia jornadas")
     render_flash()
-    st.markdown('<div class="ink-scope">Administración · gestión de ventas</div>', unsafe_allow_html=True)
     seccion = st.session_state.get("gestion_ventas_seccion", "inicio")
     if seccion != "inicio":
-        if st.button("Volver a Gestión de ventas", key="gestion_volver"):
+        if st.button("← Volver a Gestión de ventas", key="gestion_volver", type="tertiary"):
             st.session_state["gestion_ventas_seccion"] = "inicio"
             st.rerun()
     if seccion == "inicio":
         c1, c2 = st.columns(2)
         with c1:
             with st.container(border=True):
-                st.subheader("Reporte de ventas FUDO")
-                st.write("Excel original exportado desde FUDO: ingresos, operaciones y ventas por hora.")
+                st.markdown("#### Reporte de ventas por hora")
+                st.caption("Excel original exportado desde FUDO: ingresos y operaciones por hora.")
                 if st.button("Abrir reporte FUDO", key="gestion_abrir_horario", type="primary", width="stretch"):
                     st.session_state["gestion_ventas_seccion"] = "horario"
                     st.rerun()
         with c2:
             with st.container(border=True):
-                st.subheader("Ventas por producto")
-                st.write("Plantilla INKubiertos: productos, cantidades e ingresos para estimar rentabilidad.")
+                st.markdown("#### Ventas por producto")
+                st.caption("Plantilla INKubiertos con productos, cantidades e ingresos. Permite estimar costos y utilidad.")
                 if st.button("Abrir ventas por producto", key="gestion_abrir_detalle", type="primary", width="stretch"):
                     st.session_state["gestion_ventas_seccion"] = "detalle"
                     st.rerun()
         with st.container(border=True):
-            st.subheader("Conciliación de reportes")
-            st.write("Revisión de diferencias entre los ingresos horarios y el detalle de productos.")
+            st.markdown("#### Conciliación de reportes")
+            st.caption("Compara ambos reportes por jornada y confirma las que coinciden.")
             if st.button("Abrir conciliación de reportes", key="gestion_abrir_conciliacion", type="primary", width="stretch"):
                 st.session_state["gestion_ventas_seccion"] = "conciliacion"
                 st.rerun()
     elif seccion == "conciliacion":
         _render_conciliacion()
     elif seccion == "horario":
-        st.subheader("Reporte de ventas FUDO")
+        st.markdown("### Reporte de ventas por hora")
         importar, historial = st.tabs(["Importar reporte horario", "Historial horario"])
         with importar:
             _importar_horario(user)
         with historial:
             _render_historial_horario()
     elif seccion == "detalle":
-        st.subheader("Ventas por producto")
+        st.markdown("### Ventas por producto")
         importar, pendientes, historial = st.tabs(["Importar detalle", "Productos pendientes", "Historial detallado"])
         with importar:
             st.download_button("Descargar plantilla Excel", _plantilla_ventas(),
                                "Plantilla_Ventas_INKubiertos.xlsx",
                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                                key="gestion_plantilla")
-            st.caption("Completa una fila por producto vendido. Fecha corresponde a la jornada comercial (06:00 a 05:59 del día siguiente), no necesariamente al día calendario de la venta. Usa un identificador de venta y conserva los identificadores al reimportar. Total Venta es el monto de la línea, no el precio unitario. No ingreses costos.")
+            st.markdown(
+                "- Una fila por producto vendido.\n"
+                "- **Fecha** es la jornada comercial (06:00 a 05:59 del día siguiente), no el día calendario.\n"
+                "- Usa un **ID Venta** y consérvalo al reimportar.\n"
+                "- **Total Venta** es el monto de la línea, no el precio unitario. No ingreses costos."
+            )
             _render_importar(user)
         with pendientes:
             _render_pendientes(user)
         with historial:
             _render_ventas(user)
-    if st.button("Ir a Rentabilidad", key="fudo_ir_rentabilidad"):
-        go("rentabilidad")
+    if seccion == "inicio":
+        st.write("")
+        if st.button("Ver rentabilidad →", key="fudo_ir_rentabilidad", type="tertiary"):
+            go("rentabilidad")
