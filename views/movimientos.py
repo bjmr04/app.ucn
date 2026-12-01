@@ -338,10 +338,11 @@ def _render_historial(
         desde = st.date_input(
             "Desde",
             value=hoy - timedelta(days=30),
+            format="DD/MM/YYYY",
             key="hist_desde",
         )
     with col_hasta:
-        hasta = st.date_input("Hasta", value=hoy, key="hist_hasta")
+        hasta = st.date_input("Hasta", value=hoy, format="DD/MM/YYYY", key="hist_hasta")
     with col_todo:
         st.write("")
         todo = st.checkbox(
