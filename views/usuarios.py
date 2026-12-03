@@ -336,7 +336,7 @@ def render_usuarios() -> None:
         st.error("No tienes permisos para acceder a esta sección.")
         st.stop()
 
-    page_header("Usuarios", "Cuentas, roles y áreas de acceso")
+    page_header("Usuarios", "Administración de cuentas y accesos")
     render_flash()
     st.markdown(
         '<div class="ink-scope">Administración · cuentas del sistema</div>',

@@ -333,7 +333,7 @@ def render_proveedores() -> None:
         st.error("No tienes permisos para acceder a esta sección.")
         st.stop()
 
-    page_header("Proveedores", "Catálogo de proveedores y sus datos de contacto")
+    page_header("Proveedores", "Administración del catálogo de proveedores")
     render_flash()
     st.markdown(
         '<div class="ink-scope">Administración · catálogo de proveedores</div>',

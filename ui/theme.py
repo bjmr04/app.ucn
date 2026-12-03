@@ -7,16 +7,6 @@ import streamlit as st
 
 from ui.imagenes import FONDO
 
-# Colores de la paleta para gráficos (mismos valores que las variables CSS).
-WINE = "#800020"
-WINE_DARK = "#5C0017"
-GREEN = "#1E7F47"
-AMBER = "#E58E19"
-RED = "#C6282D"
-MUTED = "#6B6B70"
-TEXT = "#111113"
-BORDER_SOFT = "#E7E7EA"
-
 CSS = """
 <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');

@@ -420,7 +420,7 @@ def _formulario_evento(
                 "Costo del artista (CLP)",
                 min_value=0.0,
                 step=1000.0,
-                format="%.0f",
+                format="%.2f",
                 value=_numero(evento.get("costo_artista")) if evento else 0.0,
                 key=f"{clave}_costo",
                 help="Costo acordado con el artista. No modifica ventas históricas.",
@@ -463,9 +463,9 @@ def _formulario_evento(
     except ErrorDatos as exc:
         if exc.tipo == ESQUEMA and "fecha_evento" in datos:
             st.error(
-                "La base de datos todavía no admite la fecha del evento. "
-                "Pide al administrador del sistema que aplique la actualización "
-                "pendiente (migración 006) e inténtalo nuevamente."
+                "La base de datos aún no tiene la columna de fecha del evento. "
+                "Ejecuta la migración db/migrations/006_add_fecha_evento.sql en "
+                "Supabase e inténtalo nuevamente."
             )
         else:
             mostrar_error(exc, prefijo="No se pudo guardar el evento.")
@@ -600,9 +600,9 @@ def _vista_artistas(
     )
 
     st.caption(
-        "Los artistas se agrupan por el nombre ingresado en cada evento; esta "
-        "vista no modifica el catálogo. «Sin artista» reúne los eventos sin "
-        "nombre de artista."
+        "Vista derivada de `nombre_artista`. No existe una tabla separada de "
+        "artistas: agrupar aquí no modifica el catálogo. La fila «Sin artista» "
+        "agrupa los eventos que no tienen un nombre asignado."
     )
 
     if not artistas:
@@ -643,7 +643,7 @@ def render_eventos() -> None:
         st.error("No tienes permisos para acceder a esta sección.")
         st.stop()
 
-    page_header("Artistas y eventos", "Registra eventos, fechas de presentación y pagos a artistas")
+    page_header("Artistas y eventos", "Administración del catálogo de eventos")
     render_flash()
     st.markdown(
         '<div class="ink-scope">Administración · eventos y artistas</div>',
